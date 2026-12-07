@@ -23,6 +23,7 @@ export const selectableAgentProviders = [
   "qwen",
   "codebuddy",
   "kiro",
+  "zcode",
   "openclaw",
 ] as const;
 
@@ -44,6 +45,7 @@ export const agentProviderDescriptions: Record<SelectableAgentProvider, string> 
   qwen: t("阿里 Qwen Code 命令行版（CLI），配好服务商的 API key 就能用"),
   codebuddy: t("腾讯 CodeBuddy Code 命令行版（CLI），用 CodeBuddy 账号"),
   kiro: t("AWS Kiro 命令行版（CLI），用 Kiro 账号"),
+  zcode: t("智谱 AutoClaw 2.x 桌面端内置的 ZCode，用 AutoClaw 账号"),
 }));
 
 export const agentAccessOptions: Array<{
@@ -102,6 +104,7 @@ export function agentProviderLabel(provider?: string): string {
   if (provider === "qwen") return "Qwen Code";
   if (provider === "codebuddy") return "CodeBuddy";
   if (provider === "kiro") return "Kiro CLI";
+  if (provider === "zcode") return "ZCode";
   if (provider === "echo") return "Echo";
   return provider || "Agent";
 }

@@ -1,0 +1,217 @@
+import { describe, expect, it, vi } from "vitest";
+import type { CommandRunner } from "./command-runner.js";
+import { AgentCancelledError, AgentSessionInvalidError, AgentUpstreamError } from "./responder.js";
+import { parseZCodeOutput, ZCodeResponder, zcodeErrorReason, zcodeMode } from "./zcode-client.js";
+
+const okOutput = (extra: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    sessionId: "sess_abc",
+    turnId: "turn_1",
+    response: "在线",
+    usage: {
+      modelRequestCount: 1,
+      inputTokens: 1000,
+      outputTokens: 2,
+      cacheReadTokens: 300,
+      cacheWriteTokens: 0,
+    },
+    projection: { contextUsed: 1002, contextWindow: 200000 },
+    ...extra,
+  });
+
+describe("ZCodeResponder", () => {
+  it("starts a new session with the rules and maps access to --mode", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({ stdout: okOutput(), stderr: "" }));
+    const onSession = vi.fn();
+    const onUsage = vi.fn();
+    const responder = new ZCodeResponder({
+      command: "zcode",
+      cwd: "/workspace",
+      access: "read-only",
+      runner,
+    });
+
+    const reply = await responder.reply({
+      instructions: "Hive rules",
+      prompt: "Shared context",
+      onSession,
+      onUsage,
+    });
+
+    expect(reply.text).toBe("在线");
+    expect(reply.threadId).toBe("sess_abc");
+    expect(onSession).toHaveBeenCalledWith("sess_abc");
+    expect(onUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputTokens: 700,
+        cacheReadTokens: 300,
+        outputTokens: 2,
+        requests: 1,
+        contextWindow: 200000,
+      }),
+    );
+    expect(runner).toHaveBeenCalledWith(
+      "zcode",
+      [
+        "-p",
+        "Hive rules\n\n---\n\nShared context",
+        "--json",
+        "--mode",
+        "plan",
+        "--cwd",
+        "/workspace",
+      ],
+      { cwd: "/workspace" },
+    );
+  });
+
+  it("resumes an existing session without repeating the rules", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({ stdout: okOutput(), stderr: "" }));
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await responder.reply({ instructions: "rules", prompt: "next", threadId: "sess_abc" });
+
+    const args = runner.mock.calls[0]?.[1] ?? [];
+    expect(args[1]).toBe("next");
+    expect(args).toEqual(expect.arrayContaining(["--resume", "sess_abc", "--mode", "yolo"]));
+  });
+
+  it("puts the app's script before ZCode's own arguments when run with the bundled node", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({ stdout: okOutput(), stderr: "" }));
+    const responder = new ZCodeResponder({
+      command: "/App/node",
+      commandArgs: ["/App/zcode.cjs"],
+      cwd: "/w",
+      access: "full",
+      runner,
+    });
+
+    await responder.reply({ instructions: "rules", prompt: "hi" });
+
+    expect(runner.mock.calls[0]?.[0]).toBe("/App/node");
+    expect(runner.mock.calls[0]?.[1]?.slice(0, 2)).toEqual(["/App/zcode.cjs", "-p"]);
+  });
+
+  it("re-sends the rules when asked to refresh", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({ stdout: okOutput(), stderr: "" }));
+    const responder = new ZCodeResponder({
+      command: "zcode",
+      cwd: "/w",
+      access: "workspace",
+      runner,
+    });
+
+    await responder.reply({
+      instructions: "rules",
+      prompt: "next",
+      threadId: "sess_abc",
+      refreshInstructions: true,
+    });
+
+    expect(runner.mock.calls[0]?.[1]?.[1]).toBe("rules\n\n---\n\nnext");
+  });
+
+  it("tolerates log lines before the JSON", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({
+      stdout: `ZCode Built-in updated revision=52 source=CDN\n${okOutput()}`,
+      stderr: "",
+    }));
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).resolves.toMatchObject({
+      text: "在线",
+    });
+  });
+
+  it("fails clearly when there is no text", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({
+      stdout: okOutput({ response: "" }),
+      stderr: "",
+    }));
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toThrow(
+      "ZCode 没有返回可发送的文本",
+    );
+  });
+
+  it("rejects unparsable output", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({ stdout: "not json", stderr: "" }));
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toThrow(
+      "无法解析的 JSON",
+    );
+  });
+
+  it("passes cancellation through", async () => {
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw new AgentCancelledError();
+    });
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toBeInstanceOf(
+      AgentCancelledError,
+    );
+  });
+
+  it("classifies upstream failures from the CLI message", async () => {
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw new Error("401 Unauthorized");
+    });
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toBeInstanceOf(
+      AgentUpstreamError,
+    );
+  });
+
+  it("treats a missing resumed session as invalid and keeps bundled source out of the reason", async () => {
+    const stderr = [
+      "ZCode Built-in skipped (not-due)",
+      "Error: Session not found: sess_gone (traceId: 7c75418b)",
+      "/Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs:2301",
+      `    deps: \${"x".repeat(20000)}`,
+    ].join("\n");
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw new Error(stderr);
+    });
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    const error = await responder
+      .reply({ instructions: "r", prompt: "p", threadId: "sess_gone" })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AgentSessionInvalidError);
+    expect((error as Error).message).toBe("会话已失效：Session not found: sess_gone");
+  });
+
+  it("keeps unclassified CLI failures short", async () => {
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw new Error(`Error: boom\n${"x".repeat(20000)}`);
+    });
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toThrow(
+      /^ZCode 执行失败：boom$/,
+    );
+  });
+});
+
+describe("zcode helpers", () => {
+  it("extracts the error line from stderr", () => {
+    expect(zcodeErrorReason("log\nTypeError: bad (traceId: t)\nsource")).toBe("TypeError: bad");
+    expect(zcodeErrorReason("just one line")).toBe("just one line");
+    expect(zcodeErrorReason("")).toBe("未知错误");
+  });
+
+  it("maps access modes", () => {
+    expect(zcodeMode("read-only")).toBe("plan");
+    expect(zcodeMode("workspace")).toBe("edit");
+    expect(zcodeMode("full")).toBe("yolo");
+  });
+
+  it("returns undefined for garbage", () => {
+    expect(parseZCodeOutput("")).toBeUndefined();
+    expect(parseZCodeOutput("hello")).toBeUndefined();
+  });
+});

@@ -63,6 +63,10 @@ function cliLoginNote(provider: SelectableAgentProvider): string | undefined {
       return t(
         "Kiro CLI 要先登录：在这台电脑的终端运行一次 kiro-cli login（Builder ID、Google 或 GitHub 都行）；也可以在启动 Hive 的环境里设 KIRO_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
       );
+    case "zcode":
+      return t(
+        "ZCode 用 AutoClaw 2.x 桌面端的登录态：先打开 AutoClaw2 并登录，Hive 会直接用 App 里自带的 ZCode，不用另装。目前回复由 Hive 代发，ZCode 还用不了读白板、附件这类 Hive 工具；工作区档写文件不限于工作目录。",
+      );
     case "gemini":
       return t(
         "Gemini CLI 用 ~/.gemini/.env 里的 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 启动它时会自动带上；也可以先在终端运行一次 gemini 完成登录。",

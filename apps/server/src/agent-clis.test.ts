@@ -608,6 +608,7 @@ function manager(options: {
   maxAttempts?: number;
   runProbe?: RunProbe;
   proxyEnv?: () => ProxyEnvPatch | undefined;
+  applicationDirs?: string[];
 }) {
   const fetchJson = vi.fn(async (url: string) => {
     const tags = /\/-\/package\/(.+)\/dist-tags$/.exec(url);
@@ -629,6 +630,8 @@ function manager(options: {
       env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent-home", ...options.env },
       loginPath: async () => options.loginPath,
       extraDirs: options.extraDirs ?? [],
+      // 不去看本机真实的 /Applications
+      applicationDirs: options.applicationDirs ?? [],
       fetchJson,
       spawnUpgrade,
       retryDelayMs: 5,
@@ -686,6 +689,7 @@ describe("AgentCliManager detection", () => {
       "qwen",
       "codebuddy",
       "kiro",
+      "zcode",
     ]);
     const codex = list.find((item) => item.tool === "codex")!;
     expect(codex).toMatchObject({
@@ -932,6 +936,24 @@ describe("AgentCliManager launch target", () => {
     const targets = await clis.launchTargets();
     expect(Object.keys(targets)).toEqual(["claude"]);
     expect(targets.claude).toMatchObject({ runnable: true, version: "2.1.0", pathDefault: true });
+  });
+
+  it("finds ZCode inside AutoClaw2.app and runs it with the app's own node", async () => {
+    const { bin, script } = sandbox();
+    const apps = bin("Applications");
+    const vendor = "Applications/AutoClaw2.app/Contents/Resources/app/vendor";
+    script(bin(`${vendor}/node/bin`), "node", 'echo "0.17.1"');
+    const cli = path.join(bin(`${vendor}/zcode`), "zcode.cjs");
+    writeFileSync(cli, "// zcode\n");
+    const { clis } = manager({ loginPath: bin("empty"), applicationDirs: [apps] });
+    const targets = await clis.launchTargets();
+    expect(targets.zcode).toMatchObject({
+      path: cli,
+      version: "0.17.1",
+      runnable: true,
+      source: "native",
+      pathDefault: true,
+    });
   });
 });
 
