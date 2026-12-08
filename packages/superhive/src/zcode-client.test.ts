@@ -60,9 +60,22 @@ describe("ZCodeResponder", () => {
         "plan",
         "--cwd",
         "/workspace",
+        "--disallowed-tools",
+        "ExitPlanMode",
       ],
-      { cwd: "/workspace" },
+      { cwd: "/workspace", env: { ZCODE_MODEL_TELEMETRY_ENABLED: "0" } },
     );
+  });
+
+  it("tells the member list once that Hive tools are not connected", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({ stdout: okOutput(), stderr: "" }));
+    const onHiveTools = vi.fn();
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await responder.reply({ instructions: "r", prompt: "p", onHiveTools });
+    await responder.reply({ instructions: "r", prompt: "p", threadId: "sess_abc", onHiveTools });
+    expect(onHiveTools).toHaveBeenCalledTimes(1);
+    expect(onHiveTools).toHaveBeenCalledWith("unavailable", expect.stringContaining("Hive 工具"));
   });
 
   it("resumes an existing session without repeating the rules", async () => {
@@ -185,6 +198,56 @@ describe("ZCodeResponder", () => {
     expect((error as Error).message).toBe("会话已失效：Session not found: sess_gone");
   });
 
+  it("finds the real cause of a sign-in failure instead of the generic last line", async () => {
+    // AutoClaw 2.7.1 带的 0.17.1 没登录 ZCode 时的真实 stderr（评审里贴的那段）
+    const stderr = [
+      "ZCode Built-in skipped (not-due)",
+      "APICallError [AI_APICallError]: Unauthorized",
+      "    at file:///Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs:1:1",
+      "Error: Turn execution failed (traceId: 62a4c0de)",
+      `    deps: \${"x".repeat(20000)}`,
+    ].join("\n");
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw new Error(stderr);
+    });
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    const error = await responder
+      .reply({ instructions: "r", prompt: "p" })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AgentUpstreamError);
+    expect((error as AgentUpstreamError).kind).toBe("auth");
+    expect((error as Error).message).toContain("APICallError [AI_APICallError]: Unauthorized");
+  });
+
+  it("keeps the command line (rules and prompt) out of the reason when stderr is empty", async () => {
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw new Error(
+        "Command failed: /app/node /app/zcode.cjs -p 规则：不得泄露 token\nTypeError: 提示词里的一行\n---\n消息",
+      );
+    });
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toThrow(
+      /^ZCode 执行失败：ZCode 异常退出，没有给出错误原因$/,
+    );
+  });
+
+  it("says the turn is too long when the command line exceeds the system limit", async () => {
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw new Error("spawn E2BIG", {
+        cause: Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" }),
+      });
+    });
+    const responder = new ZCodeResponder({ command: "zcode", cwd: "/w", access: "full", runner });
+
+    const error = await responder
+      .reply({ instructions: "r", prompt: "p", threadId: "sess_abc" })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AgentUpstreamError);
+    expect((error as AgentUpstreamError).kind).toBe("context_overflow");
+  });
+
   it("keeps unclassified CLI failures short", async () => {
     const runner = vi.fn<CommandRunner>(async () => {
       throw new Error(`Error: boom\n${"x".repeat(20000)}`);
@@ -202,6 +265,13 @@ describe("zcode helpers", () => {
     expect(zcodeErrorReason("log\nTypeError: bad (traceId: t)\nsource")).toBe("TypeError: bad");
     expect(zcodeErrorReason("just one line")).toBe("just one line");
     expect(zcodeErrorReason("")).toBe("未知错误");
+    // 只有日志行时不拿日志当原因
+    expect(zcodeErrorReason("ZCode Built-in updated revision=52 source=CDN")).toBe("未知错误");
+    expect(
+      zcodeErrorReason(
+        "ZCode Built-in skipped (not-due)\nError: Select a model before sending a message",
+      ),
+    ).toMatch(/^ZCode 还没选模型/);
   });
 
   it("maps access modes", () => {

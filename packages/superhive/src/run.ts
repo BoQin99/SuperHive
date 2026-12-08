@@ -441,8 +441,8 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     const check = spawnSync(probe.command, probe.args, { encoding: "utf8", windowsHide: true });
     if (check.error && (check.error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new Error(
-        provider === "zcode"
-          ? `找不到 ZCode：PATH 上没有 “${command}”，/Applications/AutoClaw2.app 里也没找到。请先安装 AutoClaw 2.x 桌面端，或用 --zcode 指定命令。`
+        provider === "zcode" && command === "zcode"
+          ? zcodeMissing()
           : `找不到 ${providerLabels[provider]} 命令 “${command}”。请先安装 CLI 并完成登录或配置。`,
       );
     }
@@ -490,7 +490,8 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     return new CliVersionGate(responder, {
       provider,
       label: providerLabels[provider],
-      command,
+      command: launchCommand,
+      ...(launchArgs.length > 0 ? { commandArgs: launchArgs } : {}),
       cwd,
       ...(startupVersion !== undefined ? { initial: startupVersion } : {}),
     });
@@ -973,7 +974,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     }
     if (parsed.values.model) {
       console.warn(
-        "[hive] ZCode CLI 没有 --model 参数，--model 会被忽略；模型请在 AutoClaw 里设置。",
+        "[hive] ZCode CLI 没有 --model 参数，--model 会被忽略；模型请在 ZCode 里设置（ZCode 桌面端，或 zcode 终端界面里的 /model）。",
       );
     }
   }
@@ -1088,4 +1089,11 @@ async function startInBackground(input: {
 function backgroundWaitMs(): number {
   const value = Number.parseInt(process.env.HIVE_BACKGROUND_WAIT_MS ?? "", 10);
   return Number.isInteger(value) && value >= 0 ? value : 30_000;
+}
+
+/** 默认命令 zcode 找不到时的说明：PATH 上没有，App 里也没有（AutoClaw 2.x 只有 macOS 版，别的系统不去 App 里找） */
+function zcodeMissing(platform: NodeJS.Platform = process.platform): string {
+  return platform === "darwin"
+    ? "找不到 ZCode：PATH 上没有 zcode，/Applications 和 ~/Applications 里也没有 AutoClaw2.app。请先安装 AutoClaw 2.x 桌面端（只有 macOS 版），或用 --zcode 指定命令。"
+    : "找不到 ZCode：PATH 上没有 zcode。ZCode 随 AutoClaw 2.x 桌面端提供，只有 macOS 版；在这台电脑上请用 --zcode 指定命令。";
 }

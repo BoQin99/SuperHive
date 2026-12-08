@@ -1796,8 +1796,8 @@ export class AgentCliManager {
         })
       : undefined;
     if (appCli && !seen.has(appCli.script)) {
-      // PATH 上没有时 superhive 用的就是 App 里这份（见 superhive 的 app-cli.ts）
-      installations.push(await this.probeAppCli(appCli, probePath, !defaultTaken));
+      // superhive 只在 PATH（含兜底目录）上一处都没有时才用 App 里这份（见 superhive 的 app-cli.ts）
+      installations.push(await this.probeAppCli(appCli, probePath, candidates.length === 0));
     }
     return { installations, primary: installations.find((install) => install.pathDefault) };
   }
@@ -1828,7 +1828,7 @@ export class AgentCliManager {
       version,
       runnable,
       ...(error ? { error } : {}),
-      source: "native",
+      source: "app",
       pathDefault,
     };
   }

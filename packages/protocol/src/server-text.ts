@@ -2129,8 +2129,8 @@ export const serverTexts = {
     en: "{tool} ships inside the {app} desktop app and is updated with it",
   },
   "agentCli.manual.installApp": {
-    zh: "{tool} 随 {app} 桌面端提供，请先安装 {app}",
-    en: "{tool} ships with the {app} desktop app; install {app} first",
+    zh: "{tool} 随 {app} 桌面端提供（只有 macOS 版），请先安装 {app}",
+    en: "{tool} ships with the {app} desktop app (macOS only); install {app} first",
   },
   "agentCli.manual.notOnPath": {
     zh: "登录 shell 的 PATH 里找不到 {tool}，不知道命令行用的是哪一处",

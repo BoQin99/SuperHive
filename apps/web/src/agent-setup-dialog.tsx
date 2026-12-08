@@ -65,7 +65,7 @@ function cliLoginNote(provider: SelectableAgentProvider): string | undefined {
       );
     case "zcode":
       return t(
-        "ZCode 用 AutoClaw 2.x 桌面端的登录态：先打开 AutoClaw2 并登录，Hive 会直接用 App 里自带的 ZCode，不用另装。目前回复由 Hive 代发，ZCode 还用不了读白板、附件这类 Hive 工具；工作区档写文件不限于工作目录。",
+        "ZCode 要先登录：它和 ZCode 桌面端共用 ~/.zcode 里的登录，不认 AutoClaw2 的登录。装了 ZCode 桌面端就在里面登录；没装就在终端运行一次 /Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login（国内选 bigmodel，海外选 zai），在浏览器里授权，再在 ZCode 里选好模型。Hive 会直接用 AutoClaw2.app 里自带的 ZCode，不用另装。目前回复由 Hive 代发，ZCode 还用不了读白板、附件这类 Hive 工具。",
       );
     case "gemini":
       return t(
@@ -337,6 +337,13 @@ export function AgentSetupDialog({
                 <p className="openclaw-access-note">
                   {t(
                     "omp 不会把文件写入限制在当前目录内；需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。",
+                  )}
+                </p>
+              )}
+              {agentProvider === "zcode" && agentAccess === "workspace" && (
+                <p className="openclaw-access-note">
+                  {t(
+                    "ZCode 的工作区档写文件不限于当前目录，命令（Bash）一律被拒；需要跑命令请选完全访问，需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。",
                   )}
                 </p>
               )}

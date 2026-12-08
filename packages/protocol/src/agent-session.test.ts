@@ -46,6 +46,13 @@ describe("resumeCommand", () => {
     expect(resumeCommand({ provider: "kiro", sessionId: "7a8b9c0d-2222", cwd: "/r" })).toBe(
       "cd /r && kiro-cli chat --resume-id 7a8b9c0d-2222",
     );
+    // ZCode 不在 PATH 上：用 AutoClaw2.app 自带的 node 跑 App 里的 CLI；只有 macOS 版
+    expect(resumeCommand({ provider: "zcode", sessionId: "sess_39319590-5365", cwd: "/r" })).toBe(
+      "cd /r && /Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs --resume sess_39319590-5365",
+    );
+    expect(
+      resumeCommand({ provider: "zcode", sessionId: "sess_1", cwd: "C:\\r", platform: "win32" }),
+    ).toBeUndefined();
     // dsh 没有能接着会话的终端界面
     expect(
       resumeCommand({ provider: "dsh", sessionId: "08775853-621f", cwd: "/r" }),

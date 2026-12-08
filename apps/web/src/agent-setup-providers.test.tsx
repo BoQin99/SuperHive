@@ -712,7 +712,7 @@ describe("agent setup dialog step 1", () => {
     ["qwen", /Qwen Code/, /输入 \/auth 选一个服务商.*OPENAI_API_KEY/],
     ["codebuddy", /CodeBuddy/, /输入 \/login 登录 CodeBuddy 账号.*CODEBUDDY_API_KEY/],
     ["kiro", /Kiro CLI/, /kiro-cli login.*KIRO_API_KEY/],
-    ["zcode", /ZCode/, /先打开 AutoClaw2 并登录/],
+    ["zcode", /ZCode/, /不认 AutoClaw2 的登录/],
   ] as const)(
     "lists %s with its own logo and says how to log in once picked",
     async (provider, label, hint) => {

@@ -853,6 +853,7 @@ describe("nvm fallback dirs", () => {
     mkdirSync(path.join(root, ".nvm", "alias"), { recursive: true });
     writeFileSync(path.join(root, ".nvm", "alias", "default"), "22\n");
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: root,
       env: { PATH: "/usr/bin:/bin" },
@@ -877,6 +878,7 @@ describe("nvm fallback dirs", () => {
     const dir = bin("xdg/nvm/versions/node/v22.12.0/bin");
     script(dir, "codex", 'echo "codex-cli 0.170.0"');
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: path.join(root, "home"),
       env: { PATH: "/usr/bin:/bin", NVM_DIR: path.join(root, "xdg/nvm") },
@@ -951,9 +953,29 @@ describe("AgentCliManager launch target", () => {
       path: cli,
       version: "0.17.1",
       runnable: true,
-      source: "native",
+      source: "app",
       pathDefault: true,
     });
+  });
+  it("doesn't call the app's ZCode the default when a fallback folder already has zcode", async () => {
+    const { bin, script } = sandbox();
+    const apps = bin("Applications");
+    const vendor = "Applications/AutoClaw2.app/Contents/Resources/app/vendor";
+    script(bin(`${vendor}/node/bin`), "node", 'echo "0.17.1"');
+    writeFileSync(path.join(bin(`${vendor}/zcode`), "zcode.cjs"), "// zcode\n");
+    // 登录 PATH 上没有，兜底目录（例如 ~/.local/bin）里有：superhive 先用兜底目录那份
+    const fallback = bin("local-bin");
+    script(fallback, "zcode", 'echo "0.17.1"');
+    const { clis } = manager({
+      loginPath: bin("empty"),
+      extraDirs: [fallback],
+      applicationDirs: [apps],
+    });
+    const zcode = (await clis.list()).find((item) => item.tool === "zcode")!;
+    expect(zcode.installations.map((install) => [install.source, install.pathDefault])).toEqual([
+      ["unknown", false],
+      ["app", false],
+    ]);
   });
 });
 
@@ -976,6 +998,7 @@ describe("AgentCliManager probe concurrency", () => {
   it("runs at most three --version probes at once across all CLIs", async () => {
     const { state, runProbe } = countingProbe();
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: "/nonexistent-home",
       env: { PATH: "/usr/bin:/bin" },
@@ -997,6 +1020,7 @@ describe("AgentCliManager probe concurrency", () => {
   it("can be lowered", async () => {
     const { state, runProbe } = countingProbe();
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: "/nonexistent-home",
       env: { PATH: "/usr/bin:/bin" },
@@ -1080,6 +1104,7 @@ describe("AgentCliManager built-in Bee", () => {
       }>,
     ) =>
       new AgentCliManager({
+        applicationDirs: [], // 不去看本机真实的 /Applications
         platform: "darwin",
         home: "/nonexistent-home",
         env: { PATH: dir, HOME: "/nonexistent-home" },
@@ -1251,6 +1276,7 @@ describe("AgentCliManager command PATH for local agents", () => {
 
   it("leaves Windows on the Server's own PATH", async () => {
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "win32",
       home: "C:\\Users\\rd",
       env: { Path: "C:\\Windows\\system32" },
@@ -2633,6 +2659,7 @@ describe("desktop bundled Node and npm", () => {
     const probes: Array<{ command: string; path: string | undefined }> = [];
     const spawnUpgrade = vi.fn<SpawnUpgrade>(() => new FakeUpgrade());
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "darwin",
       home: "/nonexistent-home",
       env: {
@@ -2762,6 +2789,7 @@ describe("desktop bundled Node and npm", () => {
   it("on Windows names agent-clis as the install dir for every npm tool and knows it is on PATH", async () => {
     const lowerWin = (file: string) => file.toLowerCase();
     const clis = new AgentCliManager({
+      applicationDirs: [], // 不去看本机真实的 /Applications
       platform: "win32",
       home: "C:\\Users\\me",
       env: {

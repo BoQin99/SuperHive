@@ -1,4 +1,7 @@
 /** 在终端里接着 Agent 当前会话的命令；不支持的 Provider 返回 undefined */
+/** AutoClaw2.app 里放 ZCode 的目录（路径里没有要转义的字符） */
+const ZCODE_APP_RESOURCES = "/Applications/AutoClaw2.app/Contents/Resources/app";
+
 export function resumeCommand(input: {
   provider: string;
   sessionId: string;
@@ -38,6 +41,11 @@ export function resumeCommand(input: {
         return `codebuddy --resume ${id}`;
       case "kiro":
         return `kiro-cli chat --resume-id ${id}`;
+      case "zcode":
+        // 不在 PATH 上：用 AutoClaw2.app 自带的 node 跑 App 里的 CLI（只有 macOS 版；装在 ~/Applications 的要自己改路径）
+        return windows
+          ? undefined
+          : `${ZCODE_APP_RESOURCES}/vendor/node/bin/node ${ZCODE_APP_RESOURCES}/vendor/zcode/zcode.cjs --resume ${id}`;
       default:
         return undefined;
     }
