@@ -35,7 +35,8 @@ function defaultIsExecutable(file: string): boolean {
   }
 }
 
-/** ZCode 在 AutoClaw2.app 里的位置（相对 App 根目录）：自带的 node 和 CLI 脚本 */
+/** ZCode 在 AutoClaw2.app 里的位置（相对 App 根目录）：自带的 node 和 CLI 脚本。apps/server 的 agent-clis.ts 有一份逐字一致的，由 app-cli.test.ts 核对 */
+export const ZCODE_APP_NAME = "AutoClaw2.app";
 export const ZCODE_APP_NODE = ["Contents", "Resources", "app", "vendor", "node", "bin", "node"];
 export const ZCODE_APP_SCRIPT = ["Contents", "Resources", "app", "vendor", "zcode", "zcode.cjs"];
 
@@ -50,7 +51,7 @@ export function findAppCli(_provider: AppCliProvider, env: AppCliEnv = {}): AppC
   const isFile = env.isFile ?? defaultIsFile;
   const roots = env.applicationDirs ?? ["/Applications", path.join(home, "Applications")];
   for (const root of roots) {
-    const app = path.join(root, "AutoClaw2.app");
+    const app = path.join(root, ZCODE_APP_NAME);
     const node = path.join(app, ...ZCODE_APP_NODE);
     const script = path.join(app, ...ZCODE_APP_SCRIPT);
     if (isExecutable(node) && isFile(script)) return { command: node, args: [script], app };

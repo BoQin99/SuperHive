@@ -131,6 +131,11 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
 /** 桌面 App 里的 CLI：用 App 自带的 node 跑脚本 */
 export type AppCli = { node: string; script: string; app: string };
 
+/** ZCode 在 AutoClaw2.app 里的位置（相对 App 根目录）：自带的 node 和 CLI 脚本。和 superhive 的 app-cli.ts 逐字一致，由 app-cli.test.ts 核对 */
+export const ZCODE_APP_NAME = "AutoClaw2.app";
+export const ZCODE_APP_NODE = ["Contents", "Resources", "app", "vendor", "node", "bin", "node"];
+export const ZCODE_APP_SCRIPT = ["Contents", "Resources", "app", "vendor", "zcode", "zcode.cjs"];
+
 /**
  * ZCode 在 AutoClaw2.app 里的位置（只认 macOS，AutoClaw 2.x 只有 Mac 版），和 superhive 的 app-cli.ts 同一套路径：
  * Contents/Resources/app 下的 vendor/node/bin/node 跑 vendor/zcode/zcode.cjs。/Applications 和 ~/Applications 都找
@@ -149,10 +154,9 @@ export function findAppCli(
   const p = path.posix;
   const roots = context.applicationDirs ?? ["/Applications", p.join(context.home, "Applications")];
   for (const root of roots) {
-    const app = p.join(root, "AutoClaw2.app");
-    const resources = p.join(app, "Contents", "Resources", "app");
-    const node = p.join(resources, "vendor", "node", "bin", "node");
-    const script = p.join(resources, "vendor", "zcode", "zcode.cjs");
+    const app = p.join(root, ZCODE_APP_NAME);
+    const node = p.join(app, ...ZCODE_APP_NODE);
+    const script = p.join(app, ...ZCODE_APP_SCRIPT);
     if (context.isExecutable(node) && isRegularFile(script)) return { node, script, app };
   }
   return undefined;

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { findAppCli, resolveAppCli } from "./app-cli.js";
 
@@ -62,5 +65,20 @@ describe("resolveAppCli", () => {
       app: "/Applications/AutoClaw2.app",
     });
     expect(resolveAppCli("zcode", "zcode", env([]))).toEqual({ command: "zcode", args: [] });
+  });
+});
+
+describe("app path constants", () => {
+  // apps/server/src/agent-clis.ts 也在 App 里找 ZCode（给「Agent 运行时」页面用），两份路径要逐字一致，否则页面和 Bridge 找到的不是同一个
+  it("apps/server and packages/superhive look for ZCode in the same place inside AutoClaw2.app", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const constants = (file: string) =>
+      readFileSync(file, "utf8")
+        .split("\n")
+        .filter((line) => /^export const ZCODE_APP_(NAME|NODE|SCRIPT) = /.test(line));
+    const mine = constants(path.join(here, "app-cli.ts"));
+    const server = constants(path.join(here, "../../../apps/server/src/agent-clis.ts"));
+    expect(mine).toHaveLength(3);
+    expect(server).toEqual(mine);
   });
 });
