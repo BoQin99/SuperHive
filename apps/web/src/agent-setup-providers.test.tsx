@@ -581,6 +581,8 @@ describe("agent setup dialog step 1", () => {
     provider: SelectableAgentProvider;
     chosen: boolean;
     providers?: LocalProviderInfo[];
+    step?: 1 | 2;
+    access?: "read-only" | "workspace" | "full";
   }) {
     const openRuntimeSettings = vi.fn();
     const local = {
@@ -601,13 +603,13 @@ describe("agent setup dialog step 1", () => {
     const noop = () => undefined;
     render(
       <AgentSetupDialog
-        agentAccess="full"
+        agentAccess={options.access ?? "full"}
         agentConnected={false}
         agentDialogCloseRef={{ current: null }}
         agentDialogRef={{ current: null }}
         agentProvider={options.provider}
         agentProviderChosen={options.chosen}
-        agentStep={1}
+        agentStep={options.step ?? 1}
         agentStepHeadingRef={{ current: null }}
         base="http://127.0.0.1:8787"
         chooseAgentAccess={noop}
@@ -679,6 +681,19 @@ describe("agent setup dialog step 1", () => {
     expect(screen.queryByRole("radio", { name: /Kimi Code/ })).toBeNull();
     expect(screen.getAllByRole("radio").every((radio) => radio.ariaChecked === "false")).toBe(true);
     await screen.findByRole("button", { name: "安装 OpenClaw" });
+  });
+
+  it("warns on step 2 that ZCode's workspace level refuses commands and doesn't confine writes", () => {
+    const warning = /ZCode 的工作区档写文件不限于当前目录，命令（Bash）一律被拒/;
+    renderDialog({ provider: "zcode", chosen: true, step: 2, access: "workspace" });
+    expect(screen.getByText(warning)).toBeTruthy();
+    cleanup();
+    // 别的档、别家的工作区档都不说
+    renderDialog({ provider: "zcode", chosen: true, step: 2, access: "full" });
+    expect(screen.queryByText(warning)).toBeNull();
+    cleanup();
+    renderDialog({ provider: "claude", chosen: true, step: 2, access: "workspace" });
+    expect(screen.queryByText(warning)).toBeNull();
   });
 
   it("says Claude Code will bill the API key in the environment once it's picked", async () => {

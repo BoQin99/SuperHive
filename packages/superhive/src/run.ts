@@ -156,6 +156,22 @@ Hive 在没有公网地址的电脑上（家里、公司内网）、这台机器
 `;
 
 /**
+ * CliVersionGate 每轮起 --version 的方式：和启动时的检查、真正拉起 CLI 用同一套命令、参数和变量。
+ * 用 App 自带的 node 跑 App 里的 ZCode 时，命令是 node、脚本路径在参数里，漏了参数就成了查 node 的版本
+ */
+export function versionGateLaunch(launch: {
+  command: string;
+  args: string[];
+  env: Record<string, string> | undefined;
+}): { command: string; commandArgs?: string[]; commandEnv?: Record<string, string> } {
+  return {
+    command: launch.command,
+    ...(launch.args.length > 0 ? { commandArgs: launch.args } : {}),
+    ...(launch.env ? { commandEnv: launch.env } : {}),
+  };
+}
+
+/**
  * 由本机 Hive Server 拉起时，Server 若被强制结束（kill -9、崩溃）不会通知子进程。
  * 定期检查父进程是否还在。不在了先别急着退：开发时代码更新会换一个新 Server 接管本 Agent，
  * 在宽限期内通过 findSuccessor 找到新 Server 就改为看护它，手上的任务照常做完；
@@ -495,9 +511,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     return new CliVersionGate(responder, {
       provider,
       label: providerLabels[provider],
-      command: launchCommand,
-      ...(launchArgs.length > 0 ? { commandArgs: launchArgs } : {}),
-      ...(appCliEnv ? { commandEnv: appCliEnv } : {}),
+      ...versionGateLaunch({ command: launchCommand, args: launchArgs, env: appCliEnv }),
       cwd,
       ...(startupVersion !== undefined ? { initial: startupVersion } : {}),
     });
