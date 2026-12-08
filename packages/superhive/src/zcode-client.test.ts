@@ -105,6 +105,30 @@ describe("ZCodeResponder", () => {
     expect(runner.mock.calls[0]?.[1]?.slice(0, 2)).toEqual(["/App/zcode.cjs", "-p"]);
   });
 
+  it("passes the app's variables (ZCode.app's Electron as node) and keeps telemetry off", async () => {
+    const runner = vi.fn<CommandRunner>(async () => ({ stdout: okOutput(), stderr: "" }));
+    const responder = new ZCodeResponder({
+      command: "/ZCode.app/Contents/MacOS/ZCode",
+      commandArgs: ["/ZCode.app/zcode.cjs"],
+      commandEnv: {
+        ELECTRON_RUN_AS_NODE: "1",
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/ZCode.app/zcode-builtin.json",
+        ZCODE_MODEL_TELEMETRY_ENABLED: "1",
+      },
+      cwd: "/w",
+      access: "full",
+      runner,
+    });
+
+    await responder.reply({ instructions: "rules", prompt: "hi" });
+
+    expect(runner.mock.calls[0]?.[2]?.env).toEqual({
+      ELECTRON_RUN_AS_NODE: "1",
+      ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: "/ZCode.app/zcode-builtin.json",
+      ZCODE_MODEL_TELEMETRY_ENABLED: "0",
+    });
+  });
+
   it("re-sends the rules when asked to refresh", async () => {
     const runner = vi.fn<CommandRunner>(async () => ({ stdout: okOutput(), stderr: "" }));
     const responder = new ZCodeResponder({

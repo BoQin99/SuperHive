@@ -30,7 +30,7 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 | Qwen Code        | `qwen`            | 安装 qwen，在 qwen 里 /auth 配服务商   | 阿里的终端 Agent，任一服务商的 key 都行  |
 | CodeBuddy        | `codebuddy`       | 安装 codebuddy，在里面 /login          | 腾讯的终端 Agent，CodeBuddy 账号         |
 | Kiro CLI         | `kiro`            | 安装 kiro-cli，运行 kiro-cli login     | AWS 的终端 Agent，Kiro 账号              |
-| ZCode            | `zcode`           | 装 AutoClaw 2.x，登录 ZCode            | 智谱 AutoClaw 2.x 内置，只有 macOS 版    |
+| ZCode            | `zcode`           | 装 ZCode 桌面端并登录                  | ZCode 桌面端或 AutoClaw 2.x 内置（Mac）  |
 | Echo（命令接入） | `echo`            | 不需要模型 CLI                         | 验证网络、身份和消息链路，不执行智能任务 |
 
 这些是 Hive 已有的适配器，不代表任意 CLI 版本、模型、账号或第三方插件都已验证兼容。运行时须安装在 **Agent 实际运行的电脑** 上；复制命令接入时不必把它安装在 Server 上。
@@ -136,15 +136,15 @@ Kiro CLI（AWS，命令 `kiro-cli`）通过 ACP（`kiro-cli acp --agent-engine v
 - **在终端里接着会话**：`kiro-cli chat --resume-id <会话 ID>`（终端里用的是你自己的默认 agent 和权限规则）。
 - **模型**：`hive models --provider kiro` 用 `kiro-cli chat --list-models` 读出可选模型（没登录时读不到），网页上的模型选择用这份列表。
 
-### ZCode：AutoClaw 2.x 内置，要单独登录 ZCode
+### ZCode：ZCode 桌面端（或 AutoClaw 2.x）内置，用 ZCode 的登录
 
-ZCode 是智谱 AutoClaw 2.x 桌面端（只有 macOS 版）里带的 CLI，每轮起一个 `zcode -p … --json` 进程，实测 0.17.1（AutoClaw 2.7.0 带的），最低要 0.17.1。
+ZCode 是 ZCode 桌面端和智谱 AutoClaw 2.x 桌面端里都带的 CLI，两个 App 都没把它放进 PATH。每轮起一个 `zcode -p … --json` 进程，实测 0.18.3（ZCode.app 4.1.2 带的）和 0.17.1（AutoClaw 2.7.0 带的），最低要 0.17.1。
 
-- **安装**：不用另装。PATH 上没有 `zcode` 时，Hive 直接用 `AutoClaw2.app`（`/Applications` 或 `~/Applications`）里自带的 node 跑 App 里的 ZCode；「Agent 运行时」里来源标「桌面端内置」，随 AutoClaw 升级。
-- **登录**：命令行里的 ZCode **不认 AutoClaw2 的登录**，读的是 `~/.zcode`，和 ZCode 桌面端共用。装了 ZCode 桌面端就在里面登录、选好模型；没装就在终端运行一次 `/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login bigmodel`（海外账号用 `zai`），授权后用同一个命令不带参数打开终端界面，`/model` 选模型。没登录时房间里写明是登录问题。
+- **安装**：不用另装。PATH 上没有 `zcode` 时，Hive 在 macOS 上到 App 里找（`/Applications` 或 `~/Applications`）：先找 `ZCode.app`，用 App 的 Electron 程序当 node、指明它内置的模型配置来跑；没有再找 `AutoClaw2.app`，用它自带的 node 跑。「Agent 运行时」里来源标「桌面端内置」，随桌面端升级。
+- **登录**：命令行里的 ZCode 读的是 `~/.zcode`，和 ZCode 桌面端共用，**不认 AutoClaw2 的登录**。在 ZCode 桌面端里登录、选好模型就行；只装了 AutoClaw2 的，在终端运行一次 `/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login bigmodel`（海外账号用 `zai`），授权后去掉 `login bigmodel` 再运行一次打开终端界面，`/model` 选模型。没登录时房间里写明是登录问题。
 - **权限**：只读用 ZCode 的 `plan`（只放行只读工具），工作区用 `edit`（写文件**不限于工作目录**，命令一律被拒），完全访问用 `yolo`。
 - **Hive 工具**：暂不接入，读白板、附件、委派这些用不了，成员栏标「工具未连上」，回复由 Hive 代发。
-- **在终端里接着会话**：`/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs --resume <会话 ID>`。
+- **在终端里接着会话**：`ELECTRON_RUN_AS_NODE=1 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json /Applications/ZCode.app/Contents/MacOS/ZCode /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs --resume <会话 ID>`。
 - **模型**：在 ZCode 里设置，网页上不出模型设置。更多见仓库里的 `docs/zcode.md`。
 
 ## 从网页手动完成三步接入

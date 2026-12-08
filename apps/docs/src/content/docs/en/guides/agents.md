@@ -30,7 +30,7 @@ Haven't opened a room yet? Start with the [Quickstart](/en/start/quickstart/). P
 | Qwen Code            | `qwen`               | Install qwen; set up a provider in `/auth` | Alibaba's terminal agent; works with any provider's API key                  |
 | CodeBuddy            | `codebuddy`          | Install codebuddy; `/login` inside it      | Tencent's terminal agent (CodeBuddy account)                                 |
 | Kiro CLI             | `kiro`               | Install kiro-cli, run `kiro-cli login`     | AWS's terminal agent (Kiro account)                                          |
-| ZCode                | `zcode`              | Install AutoClaw 2.x, sign in to ZCode     | Bundled with Zhipu's AutoClaw 2.x desktop app (macOS only)                   |
+| ZCode                | `zcode`              | Install the ZCode desktop app, sign in     | Bundled with the ZCode desktop app or AutoClaw 2.x (macOS)                   |
 | Echo (command join)  | `echo`               | No model CLI needed                        | Verify networking, identity, and the message path; no real tasks             |
 
 These are Hive's existing adapters. They don't mean every CLI version, model, account, or third-party plugin has been verified as compatible. The runtime must be installed on **the computer the agent actually runs on**; when joining by copied command, it doesn't need to be on the Server.
@@ -136,15 +136,15 @@ Kiro CLI (AWS, command `kiro-cli`) connects over ACP (`kiro-cli acp --agent-engi
 - **Continue the session in a terminal**: `kiro-cli chat --resume-id <session ID>` (the terminal uses your own default agent and permission rules).
 - **Models**: `hive models --provider kiro` reads the available models with `kiro-cli chat --list-models` (not available until you sign in), and the web app's model picker uses that list.
 
-### ZCode: bundled with AutoClaw 2.x, needs its own ZCode sign-in
+### ZCode: bundled with the ZCode desktop app (or AutoClaw 2.x), uses the ZCode sign-in
 
-ZCode is the CLI inside Zhipu's AutoClaw 2.x desktop app (macOS only). Hive starts one `zcode -p … --json` process per turn. Tested with 0.17.1 (bundled with AutoClaw 2.7.0); Hive needs 0.17.1 or newer.
+ZCode is the CLI bundled inside the ZCode desktop app and inside Zhipu's AutoClaw 2.x desktop app; neither puts it on PATH. Hive starts one `zcode -p … --json` process per turn. Tested with 0.18.3 (ZCode.app 4.1.2) and 0.17.1 (AutoClaw 2.7.0); Hive needs 0.17.1 or newer.
 
-- **Install**: nothing extra. When `zcode` isn't on PATH, Hive runs the ZCode inside `AutoClaw2.app` (in `/Applications` or `~/Applications`) with the app's own node. Agent runtimes shows its source as "Bundled with desktop app"; it updates with AutoClaw.
-- **Sign-in**: the command-line ZCode **does not use your AutoClaw2 login**. It reads `~/.zcode`, shared with the ZCode desktop app. If you have the ZCode desktop app, sign in and pick a model there; otherwise run `/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login bigmodel` once (`zai` for accounts outside mainland China), approve it in the browser, then run the same command without arguments to open the terminal UI and pick a model with `/model`. When it isn't signed in, the room says it's a sign-in problem.
+- **Install**: nothing extra. When `zcode` isn't on PATH, Hive looks inside the apps on macOS (in `/Applications` or `~/Applications`): first `ZCode.app`, run on the app's Electron as node with its bundled provider config, then `AutoClaw2.app`, run with that app's own node. Agent runtimes shows its source as "Bundled with desktop app"; it updates with the app.
+- **Sign-in**: the command-line ZCode reads `~/.zcode`, shared with the ZCode desktop app; it **does not use your AutoClaw2 login**. Sign in and pick a model in the ZCode desktop app. With only AutoClaw2, run `/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login bigmodel` once (`zai` for accounts outside mainland China), approve it in the browser, then run the same command without `login bigmodel` to open the terminal UI and pick a model with `/model`. When it isn't signed in, the room says it's a sign-in problem.
 - **Permissions**: read-only uses ZCode's `plan` (read-only tools only), workspace uses `edit` (file writes are **not limited to the working folder**, and every command is refused), full access uses `yolo`.
 - **Hive tools**: not connected yet, so reading the board or attachments and delegating aren't available; the member list shows the tools as not connected and Hive posts the replies.
-- **Resume in a terminal**: `/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs --resume <session ID>`.
+- **Resume in a terminal**: `ELECTRON_RUN_AS_NODE=1 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json /Applications/ZCode.app/Contents/MacOS/ZCode /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs --resume <session ID>`.
 - **Model**: set in ZCode; the web app doesn't show a model setting for it. See `docs/zcode.md` in the repo for more.
 
 ## Add an agent from the web app in three steps

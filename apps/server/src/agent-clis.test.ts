@@ -957,6 +957,36 @@ describe("AgentCliManager launch target", () => {
       pathDefault: true,
     });
   });
+  it("prefers ZCode.app and runs its CLI on the app's Electron with the bundled provider config", async () => {
+    const { bin, script } = sandbox();
+    const apps = bin("Applications");
+    // 两个 App 都装了：先用 ZCode.app 里那份
+    const vendor = "Applications/AutoClaw2.app/Contents/Resources/app/vendor";
+    script(bin(`${vendor}/node/bin`), "node", 'echo "0.17.1"');
+    writeFileSync(path.join(bin(`${vendor}/zcode`), "zcode.cjs"), "// zcode\n");
+    const contents = "Applications/ZCode.app/Contents";
+    // 没带 ELECTRON_RUN_AS_NODE 和模型配置路径就起不来，和真的 ZCode.app 一样
+    script(
+      bin(`${contents}/MacOS`),
+      "ZCode",
+      '[ "$ELECTRON_RUN_AS_NODE" = 1 ] && [ -f "$ZCODE_BUILTIN_PROVIDER_CONFIG_FILE" ] && echo "0.18.3" || exit 3',
+    );
+    const cli = path.join(bin(`${contents}/Resources/glm`), "zcode.cjs");
+    writeFileSync(cli, "// zcode\n");
+    writeFileSync(
+      path.join(bin(`${contents}/Resources/config/provider`), "zcode-builtin.json"),
+      "{}\n",
+    );
+    const { clis } = manager({ loginPath: bin("empty"), applicationDirs: [apps] });
+    const targets = await clis.launchTargets();
+    expect(targets.zcode).toMatchObject({
+      path: cli,
+      version: "0.18.3",
+      runnable: true,
+      source: "app",
+      pathDefault: true,
+    });
+  });
   it("doesn't call the app's ZCode the default when a fallback folder already has zcode", async () => {
     const { bin, script } = sandbox();
     const apps = bin("Applications");

@@ -6,6 +6,11 @@ import { findAppCli, resolveAppCli } from "./app-cli.js";
 
 const NODE = "/Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node";
 const SCRIPT = "/Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs";
+const ZCODE_ELECTRON = "/Applications/ZCode.app/Contents/MacOS/ZCode";
+const ZCODE_SCRIPT = "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs";
+const ZCODE_CONFIG =
+  "/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json";
+const ZCODE_APP = [ZCODE_ELECTRON, ZCODE_SCRIPT, ZCODE_CONFIG];
 
 function env(files: string[], extra: { platform?: NodeJS.Platform; pathValue?: string } = {}) {
   const set = new Set(files);
@@ -19,6 +24,29 @@ function env(files: string[], extra: { platform?: NodeJS.Platform; pathValue?: s
 }
 
 describe("findAppCli", () => {
+  it("prefers ZCode.app: its Electron runs as node, with the bundled provider config", () => {
+    expect(findAppCli("zcode", env([...ZCODE_APP, NODE, SCRIPT]))).toEqual({
+      command: ZCODE_ELECTRON,
+      args: [ZCODE_SCRIPT],
+      app: "/Applications/ZCode.app",
+      env: { ELECTRON_RUN_AS_NODE: "1", ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: ZCODE_CONFIG },
+    });
+  });
+
+  it("prefers ZCode.app in ~/Applications over AutoClaw2.app in /Applications", () => {
+    const home = ZCODE_APP.map((file) => file.replace("/Applications/", "/h/Applications/"));
+    expect(findAppCli("zcode", env([...home, NODE, SCRIPT]))?.app).toBe(
+      "/h/Applications/ZCode.app",
+    );
+  });
+
+  it("skips a ZCode.app without the provider config and falls back to AutoClaw2.app", () => {
+    expect(findAppCli("zcode", env([ZCODE_ELECTRON, ZCODE_SCRIPT, NODE, SCRIPT]))?.app).toBe(
+      "/Applications/AutoClaw2.app",
+    );
+    expect(findAppCli("zcode", env([ZCODE_ELECTRON, ZCODE_SCRIPT]))).toBeUndefined();
+  });
+
   it("runs ZCode with the node that ships with AutoClaw2", () => {
     expect(findAppCli("zcode", env([NODE, SCRIPT]))).toEqual({
       command: NODE,
@@ -69,16 +97,17 @@ describe("resolveAppCli", () => {
 });
 
 describe("app path constants", () => {
-  // apps/server/src/agent-clis.ts 也在 App 里找 ZCode（给「Agent 运行时」页面用），两份路径要逐字一致，否则页面和 Bridge 找到的不是同一个
-  it("apps/server and packages/superhive look for ZCode in the same place inside AutoClaw2.app", () => {
+  // apps/server/src/agent-clis.ts 也在 App 里找 ZCode（给「Agent 运行时」页面用），两份要逐字一致，否则页面和 Bridge 找到的不是同一个
+  it("apps/server and packages/superhive look for ZCode in the same apps and places", () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
-    const constants = (file: string) =>
-      readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => /^export const ZCODE_APP_(NAME|NODE|SCRIPT) = /.test(line));
-    const mine = constants(path.join(here, "app-cli.ts"));
-    const server = constants(path.join(here, "../../../apps/server/src/agent-clis.ts"));
-    expect(mine).toHaveLength(3);
-    expect(server).toEqual(mine);
+    const block = (file: string) => {
+      const text = readFileSync(file, "utf8");
+      const start = text.indexOf("// ZCODE_APPS begin");
+      const end = text.indexOf("// ZCODE_APPS end");
+      return start >= 0 && end > start ? text.slice(start, end) : undefined;
+    };
+    const mine = block(path.join(here, "app-cli.ts"));
+    expect(mine).toContain('name: "ZCode.app"');
+    expect(block(path.join(here, "../../../apps/server/src/agent-clis.ts"))).toBe(mine);
   });
 });

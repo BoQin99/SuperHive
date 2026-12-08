@@ -95,8 +95,10 @@ export class ZCodeResponder implements AgentResponder {
   constructor(
     private readonly options: {
       command: string;
-      /** 排在 ZCode 参数前面的参数：用 App 自带的 node 跑时是 zcode.cjs 的路径 */
+      /** 排在 ZCode 参数前面的参数：用 App 自带的运行时跑时是 zcode.cjs 的路径 */
       commandArgs?: string[];
+      /** 起进程时叠加的变量：用 ZCode.app 里那份时要 ELECTRON_RUN_AS_NODE 和内置模型配置的路径 */
+      commandEnv?: Record<string, string>;
       cwd: string;
       access: AgentAccessMode;
       runner?: CommandRunner;
@@ -128,7 +130,7 @@ export class ZCodeResponder implements AgentResponder {
     try {
       result = await (this.options.runner ?? defaultCommandRunner)(this.options.command, args, {
         cwd: this.options.cwd,
-        env: ZCODE_ENV,
+        env: { ...this.options.commandEnv, ...ZCODE_ENV },
         ...(input.signal ? { signal: input.signal } : {}),
       });
     } catch (error) {

@@ -143,7 +143,7 @@ SuperHive Agent
   --qwen PATH       Qwen Code 命令（默认 qwen）
   --codebuddy PATH  CodeBuddy Code 命令（默认 codebuddy）
   --kiro PATH       Kiro CLI 命令（默认 kiro-cli）
-  --zcode PATH      ZCode 命令（默认 zcode；不在 PATH 上时用 AutoClaw2.app 里自带的）
+  --zcode PATH      ZCode 命令（默认 zcode；不在 PATH 上时用 ZCode.app 或 AutoClaw2.app 里自带的）
   --model NAME      provider 使用的可选模型（opencode 为 provider/model 格式）
   --agent-settings FILE
                     Agent 设置文件（JSON：{"mcpDisabled": ["名称"]}）；给定时 Claude Code / Codex
@@ -424,10 +424,11 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     echo: "Echo",
   };
   const command = commands[provider];
-  // ZCode 装在 AutoClaw2.app 里、不在 PATH 上：没指定命令时用 App 自带的 node 跑 App 里的脚本
+  // ZCode 装在 ZCode.app / AutoClaw2.app 里、不在 PATH 上：没指定命令时用 App 自带的运行时跑 App 里的脚本
   const appCli = provider === "zcode" ? resolveAppCli("zcode", command) : undefined;
   const launchCommand = appCli?.command ?? command;
   const launchArgs = appCli?.args ?? [];
+  const appCliEnv = appCli?.env;
 
   let startupVersion: string | undefined;
   if (provider === "bee") {
@@ -438,7 +439,11 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     adoptLegacyBeeHome();
   } else if (provider !== "echo") {
     const probe = commandFor(launchCommand, [...launchArgs, "--version"]);
-    const check = spawnSync(probe.command, probe.args, { encoding: "utf8", windowsHide: true });
+    const check = spawnSync(probe.command, probe.args, {
+      encoding: "utf8",
+      windowsHide: true,
+      ...(appCliEnv ? { env: { ...process.env, ...appCliEnv } } : {}),
+    });
     if (check.error && (check.error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new Error(
         provider === "zcode" && command === "zcode"
@@ -492,6 +497,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       label: providerLabels[provider],
       command: launchCommand,
       ...(launchArgs.length > 0 ? { commandArgs: launchArgs } : {}),
+      ...(appCliEnv ? { commandEnv: appCliEnv } : {}),
       cwd,
       ...(startupVersion !== undefined ? { initial: startupVersion } : {}),
     });
@@ -619,7 +625,13 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
           ...(parsed.values.model ? { model: parsed.values.model } : {}),
         });
       case "zcode":
-        return new ZCodeResponder({ command: launchCommand, commandArgs: launchArgs, cwd, access });
+        return new ZCodeResponder({
+          command: launchCommand,
+          commandArgs: launchArgs,
+          ...(appCliEnv ? { commandEnv: appCliEnv } : {}),
+          cwd,
+          access,
+        });
       case "kiro":
         return createKiroResponder({
           command,
@@ -1091,9 +1103,9 @@ function backgroundWaitMs(): number {
   return Number.isInteger(value) && value >= 0 ? value : 30_000;
 }
 
-/** 默认命令 zcode 找不到时的说明：PATH 上没有，App 里也没有（AutoClaw 2.x 只有 macOS 版，别的系统不去 App 里找） */
+/** 默认命令 zcode 找不到时的说明：PATH 上没有，App 里也没有（只在 macOS 上去 App 里找） */
 function zcodeMissing(platform: NodeJS.Platform = process.platform): string {
   return platform === "darwin"
-    ? "找不到 ZCode：PATH 上没有 zcode，/Applications 和 ~/Applications 里也没有 AutoClaw2.app。请先安装 AutoClaw 2.x 桌面端（只有 macOS 版），或用 --zcode 指定命令。"
-    : "找不到 ZCode：PATH 上没有 zcode。ZCode 随 AutoClaw 2.x 桌面端提供，只有 macOS 版；在这台电脑上请用 --zcode 指定命令。";
+    ? "找不到 ZCode：PATH 上没有 zcode，/Applications 和 ~/Applications 里也没有 ZCode.app 或 AutoClaw2.app。请先安装 ZCode 桌面端，或用 --zcode 指定命令。"
+    : "找不到 ZCode：PATH 上没有 zcode。Hive 只在 macOS 上到 ZCode.app / AutoClaw2.app 里找；在这台电脑上请用 --zcode 指定命令。";
 }

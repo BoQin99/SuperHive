@@ -65,7 +65,7 @@ function cliLoginNote(provider: SelectableAgentProvider): string | undefined {
       );
     case "zcode":
       return t(
-        "ZCode 要先登录：它和 ZCode 桌面端共用 ~/.zcode 里的登录，不认 AutoClaw2 的登录。装了 ZCode 桌面端就在里面登录；没装就在终端运行一次 /Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login（国内选 bigmodel，海外选 zai），在浏览器里授权，再在 ZCode 里选好模型。Hive 会直接用 AutoClaw2.app 里自带的 ZCode，不用另装。目前回复由 Hive 代发，ZCode 还用不了读白板、附件这类 Hive 工具。",
+        "ZCode 要先登录：它用 ZCode 桌面端的登录（~/.zcode），不认 AutoClaw2 的登录。在 ZCode 桌面端里登录、选好模型就行，Hive 会直接用 ZCode.app 里自带的 ZCode，不用另装（没有 ZCode.app 时用 AutoClaw2.app 里的）。只装了 AutoClaw2 的，在终端运行一次 /Applications/AutoClaw2.app/Contents/Resources/app/vendor/node/bin/node /Applications/AutoClaw2.app/Contents/Resources/app/vendor/zcode/zcode.cjs login（国内选 bigmodel，海外选 zai），在浏览器里授权，再在 ZCode 里选好模型。目前回复由 Hive 代发，ZCode 还用不了读白板、附件这类 Hive 工具。",
       );
     case "gemini":
       return t(

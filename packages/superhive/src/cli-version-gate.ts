@@ -23,7 +23,7 @@ export function cliTooOldMessage(
   label: string,
   gap: { required: string; current: string },
 ): string {
-  // ZCode 随 AutoClaw 2.x 桌面端升级，没有自己的升级命令
+  // ZCode 随 ZCode / AutoClaw 2.x 桌面端升级，没有自己的升级命令
   if (provider === "zcode")
     return `${label} 的版本是 ${gap.current}，Hive 需要 ${gap.required} 或更新。${AGENT_CLI_UPGRADE_COMMANDS.zcode}，下一轮就能用，不用重启这个 Agent。`;
   return `${label} 的版本是 ${gap.current}，Hive 需要 ${gap.required} 或更新。在这台电脑的终端运行 ${AGENT_CLI_UPGRADE_COMMANDS[provider]} 升级（或到设置里「Agent 运行时」点升级），下一轮就能用，不用重启这个 Agent。`;
@@ -46,6 +46,8 @@ export class CliVersionGate implements AgentResponder {
       command: string;
       /** 排在 --version 前面的参数：用 App 自带的 node 跑 App 里的 CLI 时是脚本路径 */
       commandArgs?: string[];
+      /** 起 --version 时叠加的变量：用 ZCode.app 里那份时要 ELECTRON_RUN_AS_NODE */
+      commandEnv?: Record<string, string>;
       cwd: string;
       /** 启动时已经跑过 --version 的原样输出：第一轮不用再跑一次 */
       initial?: string;
@@ -64,6 +66,7 @@ export class CliVersionGate implements AgentResponder {
       [...(this.options.commandArgs ?? []), "--version"],
       {
         cwd: this.options.cwd,
+        ...(this.options.commandEnv ? { env: this.options.commandEnv } : {}),
       },
     ).then(
       (result) => `${result.stdout}\n${result.stderr}`,
