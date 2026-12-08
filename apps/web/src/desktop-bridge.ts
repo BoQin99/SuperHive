@@ -192,6 +192,11 @@ export type DesktopRemoteRoom = {
   running: number;
   /** 对方窗口里正开着的房间 */
   current: boolean;
+  /**
+   * 最近一条消息的时间（还没有消息的是创建时间），并进房间列表时按它和本机房间一起排；
+   * 对方是旧版本网页时没有，排在本机房间后面
+   */
+  lastActivityAt?: string;
 };
 
 /** 客户端里打开过的别人的服务器；rooms / reportedAt / name 是老版本桌面端没有的 */
@@ -200,8 +205,14 @@ export type DesktopRemoteServer = {
   host: string;
   url: string;
   lastOpenedAt: string;
-  /** 窗口现在开着 */
+  /** 对方页面现在开着（单独的窗口，或嵌在主窗口里）：房间是新汇报的，不是上次记下的 */
   open: boolean;
+  /** 开着单独的窗口（老版本桌面端没有这一项，open 就是窗口开着） */
+  window?: boolean;
+  /** 正显示在主窗口右边 */
+  shown?: boolean;
+  /** 正显示在主窗口右边的是哪个房间（对方页面地址里的） */
+  shownRoom?: string;
   /** 对方 Hive 的名字；没有就只显示地址 */
   name?: string;
   /** 对方页面上次汇报的房间；窗口没开着时是上次的 */
@@ -214,13 +225,38 @@ export type DesktopRemoteServer = {
 export type DesktopJoinRequest =
   { kind: "room" } | { kind: "agent"; server: string; roomId: string; name: string; token: string };
 
-/** 别人的服务器：每个开一个单独的窗口，拿不到本机能力（老版本桌面端没有） */
+/** 主窗口右边留给别人房间的那块（本机页面的 CSS 像素），见 apps/desktop/src/remote-embed.ts 的 EmbedFrame */
+export type DesktopRemoteFrame = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  /** 本机页面的弹窗、菜单、抽屉盖到这块上了：桌面端先把别人的页面藏起来 */
+  obscured: boolean;
+  roomsCollapsed: boolean;
+  /** 右上角给系统窗口按钮让的宽度（Windows / Linux） */
+  insetRight: number;
+  theme: "dark" | "light";
+};
+
+/**
+ * 别人的服务器：拿不到本机能力（老版本桌面端没有）。新版桌面端放在主窗口右边（show / frame），
+ * 也能在单独的窗口里打开（openWindow）；老版本桌面端没有这几项，每个服务器开一个单独的窗口
+ */
 export type DesktopRemoteApi = {
   list(): Promise<DesktopRemoteServer[]>;
   open(url: string): Promise<boolean>;
   remove(origin: string): Promise<boolean>;
   onChange(listener: (servers: DesktopRemoteServer[]) => void): () => void;
   onJoinRequest(listener: (request: DesktopJoinRequest) => void): () => void;
+  show?(
+    target: { origin: string; roomId?: string } | null,
+  ): Promise<"embedded" | "window" | "local" | false>;
+  frame?(frame: DesktopRemoteFrame | null): void;
+  openWindow?(url: string): Promise<boolean>;
+  onSidebarToggle?(listener: () => void): () => void;
 };
 
 /** 「允许局域网设备访问」开关的状态 */
@@ -322,6 +358,8 @@ const TERMINAL_METHODS = [
 
 const UPDATE_METHODS = ["get", "open", "dismiss", "onChange"] as const;
 const REMOTE_METHODS = ["list", "open", "remove", "onChange", "onJoinRequest"] as const;
+/** 放在主窗口右边要的几个方法：要么都有，要么都没有（老版本桌面端） */
+const REMOTE_EMBED_METHODS = ["show", "frame", "openWindow", "onSidebarToggle"] as const;
 const LAN_METHODS = ["get", "set", "firewall", "onChange"] as const;
 
 /**
@@ -342,6 +380,16 @@ export function sanitizeRemoteServers(value: unknown): DesktopRemoteServer[] {
         url: typeof server.url === "string" ? server.url : server.origin,
         lastOpenedAt: typeof server.lastOpenedAt === "string" ? server.lastOpenedAt : "",
         open: server.open === true,
+        // 老版本桌面端没有 window：那时 open 就是窗口开着
+        ...(server.window === true || (server.window === undefined && server.open === true)
+          ? { window: true }
+          : {}),
+        ...(server.shown === true ? { shown: true } : {}),
+        ...(server.shown === true &&
+        typeof server.shownRoom === "string" &&
+        /^[A-Za-z0-9_-]{1,64}$/.test(server.shownRoom)
+          ? { shownRoom: server.shownRoom }
+          : {}),
         ...(typeof server.name === "string" && server.name ? { name: server.name } : {}),
         ...(rooms.length ? { rooms } : {}),
         ...(typeof server.reportedAt === "string" && !Number.isNaN(Date.parse(server.reportedAt))
@@ -373,6 +421,9 @@ function sanitizeRemoteRooms(value: readonly unknown[]): DesktopRemoteRoom[] {
         ? input
         : 0;
     seen.add(room.id);
+    // 最近活跃的时间写得不像时间的当没报：只影响排序，房间照常列出
+    const lastActivityAt =
+      typeof room.lastActivityAt === "string" ? Date.parse(room.lastActivityAt) : Number.NaN;
     rooms.push({
       id: room.id,
       name: room.name,
@@ -381,6 +432,9 @@ function sanitizeRemoteRooms(value: readonly unknown[]): DesktopRemoteRoom[] {
       attention: count(room.attention),
       running: count(room.running),
       current: room.current,
+      ...(Number.isFinite(lastActivityAt)
+        ? { lastActivityAt: new Date(lastActivityAt).toISOString() }
+        : {}),
     });
     if (rooms.length >= 60) break;
   }
@@ -454,6 +508,16 @@ export function desktopBridge(
     (!remote || REMOTE_METHODS.some((name) => typeof remote[name] !== "function"))
   ) {
     return desktopBridge({ ...value, remote: undefined });
+  }
+  if (
+    remote &&
+    REMOTE_EMBED_METHODS.some((name) => name in remote) &&
+    REMOTE_EMBED_METHODS.some((name) => typeof remote[name] !== "function")
+  ) {
+    // 放在主窗口右边的几个方法要一起在：缺了或形状不对就都去掉，退回单独的窗口
+    const cleaned: Partial<DesktopRemoteApi> = { ...remote };
+    for (const name of REMOTE_EMBED_METHODS) delete cleaned[name];
+    return desktopBridge({ ...value, remote: cleaned as DesktopRemoteApi });
   }
   const lan = value.lan as Partial<DesktopLanApi> | undefined;
   if (lan !== undefined && (!lan || LAN_METHODS.some((name) => typeof lan[name] !== "function"))) {

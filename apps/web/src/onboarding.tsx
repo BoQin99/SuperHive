@@ -4,8 +4,10 @@ import { t } from "./i18n";
 import { Button } from "./button";
 
 /**
- * 首次使用引导：第一次打开网页的房主，带着做完三件事——接入 Agent、开通知、连 IM。
- * 可以跳过；做完或跳过后不再出现。之前就用过的人（本机已有昵称）不显示。
+ * 首次使用引导：第一次打开网页的房主，带着做完几件事——接入 Agent、开通知、设房主密码（只在 Hive 所在电脑或房主设备上有这一步）、连 IM。
+ * 可以跳过；做完或跳过后不再出现。弹不弹按 Hive 记（服务端记一笔，/api/meta 带给房主）：
+ * 换设备、换浏览器、清站点数据都不再弹；已经接过 Agent 或配过飞书 / 微信连接（没删的）的 Hive 也不弹。
+ * 本机浏览器原来的判断保留，真正第一次打开的体验不变（首屏不用等接口）
  */
 export const ONBOARDING_STORAGE_KEY = "superhive.onboarding";
 
@@ -36,8 +38,18 @@ export function finishOnboarding(storage: Storage): void {
   }
 }
 
+/** 告诉服务端引导做完了（「开始使用」和「跳过」都算）：之后换设备、换浏览器登录也不再弹。失败抛错，由调用方决定要不要紧 */
+export async function finishOnboardingOnServer(base: string, token: string): Promise<void> {
+  const response = await fetch(`${base}/api/onboarding`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ state: "done" }),
+  });
+  if (!response.ok) throw new Error(t("请求失败 ({0})", { 0: response.status }));
+}
+
 export type OnboardingStep = {
-  id: "agent" | "notifications" | "im";
+  id: "agent" | "notifications" | "password" | "im";
   title: string;
   description: string;
   action: string;
@@ -80,7 +92,7 @@ export function OnboardingGuide({
         <p className="onboarding-eyebrow">
           {t("第一次使用 · 已完成 {0}/{1}", { 0: doneCount, 1: steps.length })}
         </p>
-        <h2 id={titleId}>{t("三步开始用 SuperHive")}</h2>
+        <h2 id={titleId}>{t("{0} 步开始用 SuperHive", { 0: steps.length })}</h2>
         <p>{t("每一步都可以以后再做，在右侧栏和设置里都能找到。")}</p>
       </header>
       <ol className="onboarding-steps">

@@ -5,6 +5,7 @@ import {
   ROOMS_PREFIX,
   announceNotification,
   announceOpenRoom,
+  announceSidebarToggle,
   buildRoomsReport,
   roomsMessage,
   useDesktopRoomsReport,
@@ -59,6 +60,31 @@ describe("buildRoomsReport", () => {
         },
       ],
     });
+  });
+
+  it("最近活跃的时间：最近一条消息的时间，没有消息的用创建时间（和本机侧栏排序同一个口径）；算不出来的不带", () => {
+    const report = buildRoomsReport({
+      name: undefined,
+      rooms: [
+        room("kx001", {
+          createdAt: "2026-12-01T00:00:00Z",
+          lastActivityAt: "2026-12-05T10:20:30Z",
+        }),
+        room("general", { createdAt: "2026-12-01T00:00:00Z" }),
+        room("weird", {}),
+      ],
+      currentRoomId: "",
+      readSeqs: {},
+      mentionMessages: [],
+      taskCounts: new Map(),
+      attentionCounts: new Map(),
+    });
+    expect(report.rooms.map((item) => item.lastActivityAt)).toEqual([
+      "2026-12-05T10:20:30.000Z",
+      "2026-12-01T00:00:00.000Z",
+      undefined,
+    ]);
+    expect("lastActivityAt" in report.rooms[2]!).toBe(false);
   });
 
   it("最多 60 个房间；没有名字就不带", () => {
@@ -127,6 +153,9 @@ describe("汇报走控制台", () => {
     announceNotification("../x");
     expect(debug).toHaveBeenCalledTimes(2);
     expect(debug).toHaveBeenLastCalledWith(`${ROOMS_PREFIX} {"kind":"notify","roomId":"kx001"}`);
+    // 嵌在别人的桌面端主窗口里：顶栏「收起左侧栏」切的是那边的左侧栏，也是一行，什么都不带
+    announceSidebarToggle();
+    expect(debug).toHaveBeenLastCalledWith(`${ROOMS_PREFIX} {"kind":"sidebar"}`);
   });
 
   it("房间拉到以后才汇报；连着的变化合成一行；内容没变不打", () => {

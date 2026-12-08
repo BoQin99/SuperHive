@@ -98,6 +98,13 @@ describe("parseRoomsMessage：收得下的", () => {
     expect(fromRemote(line({ kind: "notify", roomId: "../x" }))).toBeUndefined();
   });
 
+  it("嵌在主窗口里的页面点了顶栏「收起左侧栏」：只认 kind，带的别的字段一概不要", () => {
+    expect(fromRemote(line({ kind: "sidebar" }))).toEqual({ kind: "sidebar" });
+    expect(fromRemote(line({ kind: "sidebar", collapsed: true, url: "http://evil" }))).toEqual({
+      kind: "sidebar",
+    });
+  });
+
   it("房间名是纯文本：去掉控制字符、零宽字符，压掉多余空白，太长的截掉，空的写成 # id", () => {
     expect(cleanRoomName(" 设计\u0000评审\u200b\r\n\u2028 \t 评审 ")).toBe("设计 评审 评审");
     expect(cleanRoomName("x".repeat(100))).toHaveLength(64);
@@ -141,6 +148,29 @@ describe("parseRoomsMessage：收得下的", () => {
     if (parsed?.kind !== "rooms") return;
     expect(parsed.report.rooms).toHaveLength(ROOMS_MAX);
     expect(parsed.report.rooms[0]?.id).toBe("r1");
+  });
+
+  it("最近活跃的时间：写成标准时间留给本机侧栏排序；没报、或写得不像时间的当没报，房间照常留下", () => {
+    const parsed = fromRemote(
+      line({
+        kind: "rooms",
+        rooms: [
+          room("r1", { lastActivityAt: "2026-12-05T10:20:30+08:00" }),
+          room("r2", { lastActivityAt: "不是时间" }),
+          room("r3", { lastActivityAt: 42 }),
+          room("r4"),
+        ],
+      }),
+    );
+    expect(parsed?.kind).toBe("rooms");
+    if (parsed?.kind !== "rooms") return;
+    expect(parsed.report.rooms.map((item) => item.lastActivityAt)).toEqual([
+      "2026-12-05T02:20:30.000Z",
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect("lastActivityAt" in parsed.report.rooms[1]!).toBe(false);
   });
 });
 

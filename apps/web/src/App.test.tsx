@@ -16,6 +16,7 @@ import type {
   WhiteboardEntry,
 } from "@superhive/protocol";
 import { App } from "./App";
+import { resetEmbedModeForTest } from "./embed-mode";
 import { LONG_PRESS_MS } from "./long-press";
 import { resetHardwareKeyboardForTest } from "./touch-input";
 import { LoginDialog } from "./login-dialog";
@@ -189,6 +190,14 @@ const pinnedSummary = (id: string) => {
   return roomSummary(id, index < 0 ? {} : { pinned: index });
 };
 
+/** 首次使用引导：服务端记的状态（/api/meta 带给房主）和收到的 PUT /api/onboarding */
+const onboardingApi: {
+  state: "pending" | "done" | undefined;
+  /** 下一次 PUT /api/onboarding 失败（测服务端记不成时网页的表现） */
+  failNext: boolean;
+  requests: { method: string; authorization: string | null; body?: unknown }[];
+} = { state: undefined, failNext: false, requests: [] };
+
 /** 本机 Agent 接口的假实现；enabled 为 false 时 /api/local/session 返回 404（非本机） */
 const localApi: {
   enabled: boolean;
@@ -199,7 +208,16 @@ const localApi: {
   clearFailure?: string;
   /** Server 所在电脑的平台（/api/local/session 的 hostPlatform）；不给时模拟旧版 Server */
   hostPlatform?: string;
-} = { enabled: false, agents: [], removedAgents: [], requests: [], cleanupBatch: null };
+  /** 房主密码设没设（GET /api/local/owner-password）；PUT 带密码就算设了 */
+  ownerPassword: { set: boolean };
+} = {
+  enabled: false,
+  agents: [],
+  removedAgents: [],
+  requests: [],
+  cleanupBatch: null,
+  ownerPassword: { set: false },
+};
 
 function localAgent(overrides: Partial<LocalAgent> = {}): LocalAgent {
   return {
@@ -248,8 +266,12 @@ describe("App mention autocomplete", () => {
     localApi.requests = [];
     localApi.clearFailure = undefined;
     localApi.cleanupBatch = null;
+    localApi.ownerPassword = { set: false };
     roomPins.ids = [];
     roomPins.requests = [];
+    onboardingApi.state = undefined;
+    onboardingApi.failNext = false;
+    onboardingApi.requests = [];
     pluginsApi.plugins = [];
     pluginsApi.frames = [];
     artifactsApi.artifacts = [];
@@ -283,7 +305,20 @@ describe("App mention autocomplete", () => {
             joinToken: "test-token",
             agentCommand:
               "npx --yes superhive@latest join --server http://10.0.0.8:8787 --name my-agent --token test-token",
+            ...(onboardingApi.state ? { onboarding: onboardingApi.state } : {}),
           });
+        }
+        if (url.includes("/api/onboarding")) {
+          onboardingApi.requests.push({
+            method: init?.method ?? "GET",
+            authorization: new Headers(init?.headers).get("Authorization"),
+            ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+          });
+          if (onboardingApi.failNext) {
+            onboardingApi.failNext = false;
+            return jsonResponse({ error: "boom" }, 500);
+          }
+          return jsonResponse({ onboarding: "done" });
         }
         if (url.includes("/invites")) {
           if (init?.method === "POST") {
@@ -321,6 +356,13 @@ describe("App mention autocomplete", () => {
             });
           }
           if (owner !== "owner-secret") return jsonResponse({ error: "unauthorized" }, 401);
+          if (url.endsWith("/api/local/owner-password")) {
+            if (method === "PUT") {
+              const body = JSON.parse(String(init?.body ?? "{}")) as { password?: string };
+              localApi.ownerPassword = { set: Boolean(body.password) };
+            }
+            return jsonResponse(localApi.ownerPassword);
+          }
           if (/\/api\/local\/rooms\/[^/]+\/clear$/.test(url))
             return localApi.clearFailure
               ? jsonResponse({ code: "WHITEBOARD_PROTECTED", error: localApi.clearFailure }, 409)
@@ -1926,7 +1968,8 @@ describe("App mention autocomplete", () => {
     fireEvent.contextMenu(memberRow, { clientX: 300, clientY: 200 });
     const memberMenu = screen.getByRole("menu", { name: "helper" });
     expect(within(memberMenu).getByRole("menuitem", { name: "查看 Agent 任务" })).toBeTruthy();
-    fireEvent.keyDown(memberMenu, { key: "Enter" });
+    // 第一项现在是「设为主 Agent」，@ 它要点那一项
+    fireEvent.click(within(memberMenu).getByRole("menuitem", { name: "@ helper" }));
     expect((screen.getByLabelText("消息") as HTMLTextAreaElement).value).toContain("@helper");
   });
 
@@ -2273,6 +2316,129 @@ describe("App mention autocomplete", () => {
       "@ old-bot",
       "复制名字",
     ]);
+  });
+
+  it("成员右键菜单把「设为主 Agent」放最上面；对话流自己滚动不关菜单，切房间才关（rd #13881 #13883）", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const helper = participant("00000000-0000-4000-8000-000000000002", "helper", "agent");
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, helper],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const labels = () =>
+      within(screen.getByRole("menu", { name: "helper" }))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+    const memberRow = () =>
+      screen
+        .getAllByText("helper")
+        .map((node) => node.closest(".member-row"))
+        .find(Boolean)!;
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    // 第一项就是它，后面跟着「编辑身份…」（Agent 身份那条加的，同是房主改设置的项）和 @、复制名字这些老项
+    expect(labels()[0]).toBe("设为本房间的主 Agent");
+    expect(labels().slice(1)).toEqual([
+      "编辑身份…",
+      "@ helper",
+      "复制名字",
+      "查看 Agent 任务",
+      "反馈这个 Agent 的问题",
+    ]);
+
+    // 对话流来了新消息自己滚到底（消息列表的 scroll 事件冒到 window）：菜单不关
+    const timeline = document.querySelector<HTMLElement>(".message-list")!;
+    // jsdom 没有 scrollTo：消息列表的滚动监听会调它
+    timeline.scrollTo = () => undefined;
+    fireEvent.scroll(timeline);
+    expect(screen.getByRole("menu", { name: "helper" })).toBeTruthy();
+    // 成员栏自己滚、那一行跟着走了：关
+    fireEvent.scroll(document.querySelector(".member-list")!);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    // 已经是主 Agent：第一项换成「取消主 Agent」
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: { ...roomSummary("general"), leadAgent: "helper" },
+      }),
+    );
+    await waitFor(
+      () =>
+        expect((screen.getByPlaceholderText(/发送消息/) as HTMLTextAreaElement).placeholder).toBe(
+          "发送消息，不 @ 时交给主 Agent helper…",
+        ),
+      { timeout: 3000 },
+    );
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    expect(labels()[0]).toBe("取消主 Agent");
+    // 关掉后焦点回到打开前的地方：这里页面一打开聚焦的是输入框
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(/发送消息/));
+    // 打开前什么都没聚焦（鼠标右击不会聚焦成员行）：关掉后焦点落到那一行里能聚焦的元素上
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(document.activeElement).toBe(memberRow().querySelector(".member"));
+
+    // 切房间：菜单说的是原来房间的成员，关
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    expect(screen.getByRole("menu", { name: "helper" })).toBeTruthy();
+    fireEvent.click(within(screen.getByLabelText("房间列表")).getByText("# frontend"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("从成员行的齿轮打开设置后，焦点还在齿轮上时按 Esc 也能关（齿轮不再拦住所有按键）", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    localApi.enabled = true;
+    localApi.agents = [localAgent({ name: "local-one", status: "running" })];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const local = {
+      ...participant("00000000-0000-4000-8000-000000000003", "local-one", "agent"),
+      provider: "claude" as const,
+    };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, local],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const panel = document.querySelector<HTMLElement>("#side-panel-members")!;
+    const gear = await within(panel).findByRole("button", { name: "local-one 的设置" });
+    await user.click(gear);
+    await screen.findByRole("dialog", { name: "local-one 的设置" });
+    // 刚从齿轮打开、还没点进弹窗：焦点仍在齿轮上
+    expect(document.activeElement).toBe(gear);
+    // 按键从齿轮上冒到 window，弹窗的 Esc 监听挂在那儿
+    fireEvent.keyDown(gear, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "local-one 的设置" })).toBeNull(),
+    );
+    expect(document.activeElement).toBe(gear);
+    // 回车、空格照旧不交给外面那一行（那一行会把这一下当成点成员）
+    await user.click(gear);
+    await screen.findByRole("dialog", { name: "local-one 的设置" });
+    fireEvent.keyDown(gear, { key: " " });
+    expect(screen.getByRole("dialog", { name: "local-one 的设置" })).toBeTruthy();
   });
 
   it("syncs read positions through the server: migrates local ones and follows other devices", async () => {
@@ -6600,7 +6766,7 @@ describe("App mention autocomplete", () => {
     render(<App />);
     await user.type(screen.getByLabelText("你的用户名"), "Alice");
     await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
-    const guide = await screen.findByRole("dialog", { name: "三步开始用 SuperHive" });
+    const guide = await screen.findByRole("dialog", { name: "3 步开始用 SuperHive" });
     expect(within(guide).getByText("接入一个 Agent")).toBeTruthy();
     expect(within(guide).getByText("连上飞书或微信")).toBeTruthy();
     // 进入时已顺带授权了通知，这一步自动算完成
@@ -6608,15 +6774,15 @@ describe("App mention autocomplete", () => {
 
     // 去接 Agent：引导先收起，弹窗关掉后可以接着看
     await user.click(within(guide).getByRole("button", { name: "接入 Agent" }));
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     await user.keyboard("{Escape}");
     await user.click(await screen.findByRole("button", { name: "继续上手引导（1/3）" }));
     await user.click(
-      within(screen.getByRole("dialog", { name: "三步开始用 SuperHive" })).getByRole("button", {
+      within(screen.getByRole("dialog", { name: "3 步开始用 SuperHive" })).getByRole("button", {
         name: "跳过，以后再说",
       }),
     );
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     expect(screen.queryByRole("button", { name: /继续上手引导/ })).toBeNull();
     expect(localStorage.getItem("superhive.onboarding")).toBe("done");
   });
@@ -6625,8 +6791,126 @@ describe("App mention autocomplete", () => {
     localStorage.setItem("superhive.username", "Alice");
     render(<App />);
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     expect(localStorage.getItem("superhive.onboarding")).toBeNull();
+  });
+
+  it("does not show the first-time guide again on a Hive that already finished it on another device", async () => {
+    // 这台浏览器第一次打开（没有昵称），但 Hive 上早做完了引导：换设备、换浏览器、清站点数据都不该再弹
+    onboardingApi.state = "done";
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    // 本机也记一笔：下次首屏不用等接口就知道不弹
+    await waitFor(() => expect(localStorage.getItem("superhive.onboarding")).toBe("done"));
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /继续上手引导/ })).toBeNull();
+    // 没有再让服务端记一次（本来就已经是 done）
+    expect(onboardingApi.requests).toEqual([]);
+  });
+
+  it("never mounts the guide on a Hive that finished it, even when /api/meta is slower than the person", async () => {
+    // 远程网络差时 meta 可能比人慢（fetch 最长等 8 秒）：名字先填完、进了聊天室，meta 才回来说 done。
+    // 引导一次都不该挂上：挂上再收起，人看到的就是闪一下
+    onboardingApi.state = "done";
+    const defaultFetch = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/api/meta")) await gate;
+        return defaultFetch(input, init);
+      }),
+    );
+    let mounted = false;
+    // 看「加进过 DOM」而不是回调时还在不在：挂上又马上收起时，回调跑到那一刻可能已经卸了
+    const observer = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (
+            node instanceof Element &&
+            (node.matches(".onboarding-guide") || node.querySelector(".onboarding-guide"))
+          )
+            mounted = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.type(screen.getByLabelText("你的用户名"), "Alice");
+      await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+      release();
+      await waitFor(() => expect(localStorage.getItem("superhive.onboarding")).toBe("done"));
+      await act(async () => {});
+      expect(mounted).toBe(false);
+      expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it("tells the Hive when the guide is closed, so other devices and browsers skip it too", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    await user.click(await screen.findByRole("button", { name: "跳过，以后再说" }));
+    expect(localStorage.getItem("superhive.onboarding")).toBe("done");
+    await waitFor(() => expect(onboardingApi.requests).toHaveLength(1));
+    expect(onboardingApi.requests[0]).toEqual({
+      method: "PUT",
+      authorization: "Bearer test-token",
+      body: { state: "done" },
+    });
+  });
+
+  it("still closes the guide when the Hive cannot record it", async () => {
+    onboardingApi.failNext = true;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    await user.click(await screen.findByRole("button", { name: "跳过，以后再说" }));
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
+    expect(localStorage.getItem("superhive.onboarding")).toBe("done");
+    await waitFor(() => expect(onboardingApi.requests).toHaveLength(1));
+  });
+
+  it("on the Hive's own computer the guide has a fourth step: set an owner password", async () => {
+    localApi.enabled = true;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    const guide = await screen.findByRole("dialog", { name: "4 步开始用 SuperHive" });
+    expect(within(guide).getByText("设个房主密码")).toBeTruthy();
+    // 进入时已顺带授权了通知，密码还没设
+    await waitFor(() => expect(within(guide).getByText("第一次使用 · 已完成 1/4")).toBeTruthy());
+
+    // 去设置：引导先收起，设置直接开在设备页的房主密码那一行
+    await user.click(within(guide).getByRole("button", { name: "去设置" }));
+    expect(screen.queryByRole("dialog", { name: "4 步开始用 SuperHive" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "设置密码" })).toBeTruthy();
+
+    // 设好后回到引导：这一步打勾
+    localApi.ownerPassword = { set: true };
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: /继续上手引导/ }));
+    const resumed = screen.getByRole("dialog", { name: "4 步开始用 SuperHive" });
+    await waitFor(() => expect(within(resumed).getByText("第一次使用 · 已完成 2/4")).toBeTruthy());
+  });
+
+  it("elsewhere the guide stays three steps: there is no owner password to set", async () => {
+    // 默认不在 Hive 所在电脑上（/api/local/* 关着），改不了密码，就不列这一步
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    const guide = await screen.findByRole("dialog", { name: "3 步开始用 SuperHive" });
+    expect(within(guide).queryByText("设个房主密码")).toBeNull();
   });
 
   it("opens search, mentions and agent tasks from the sidebar and jumps across rooms", async () => {
@@ -7201,6 +7485,304 @@ describe("App mention autocomplete", () => {
       expect(within(reopened).queryByText(/别的设备上的人打不开邀请链接/)).toBeNull();
     } finally {
       delete window.superhiveDesktop;
+    }
+  });
+
+  it("桌面端里并进房间列表的别人的房间：右键菜单在新窗口打开、忘掉这个服务器；确认弹窗 Esc 后焦点回到这一行", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    const noop = () => () => undefined;
+    const remote = {
+      list: vi.fn(async () => [
+        {
+          origin: "http://10.0.0.2:8787",
+          host: "10.0.0.2:8787",
+          url: "http://10.0.0.2:8787/#kx001",
+          lastOpenedAt: "",
+          open: true,
+          name: "小明的 Hive",
+          reportedAt: new Date().toISOString(),
+          rooms: [
+            {
+              id: "kx001",
+              name: "设计评审",
+              unread: false,
+              mention: false,
+              attention: 0,
+              running: 0,
+              current: false,
+              lastActivityAt: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+        },
+      ]),
+      open: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      onChange: noop,
+      onJoinRequest: noop,
+    };
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal: {
+        create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+        write: noop,
+        resize: noop,
+        kill: noop,
+        onData: noop,
+        onExit: noop,
+        onNewRequest: noop,
+      },
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    try {
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      const roomsPanel = screen.getByLabelText("房间列表");
+      const row = await within(roomsPanel).findByRole("button", { name: /^# 设计评审/ });
+      expect(row.closest(".remote-room")?.querySelector(".room-item-remote")?.textContent).toBe(
+        "小明的 Hive",
+      );
+      row.focus();
+      const openMenu = () => {
+        fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+        return screen.getByRole("menu", { name: "# 设计评审" });
+      };
+      const menu = openMenu();
+      expect(within(menu).getByRole("menuitem", { name: "在新窗口打开" })).toBeTruthy();
+      expect(within(menu).getByRole("menuitem", { name: "忘掉这个服务器…" })).toBeTruthy();
+      // 标为已读、置顶、管理这些是本机房间的，别人的房间不给
+      expect(within(menu).queryByRole("menuitem", { name: "标为已读" })).toBeNull();
+      expect(within(menu).queryByRole("menuitem", { name: "置顶" })).toBeNull();
+      expect(within(menu).queryByRole("menuitem", { name: /管理房间/ })).toBeNull();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "在新窗口打开" }));
+      expect(screen.queryByRole("menu")).toBeNull();
+      // 老版本桌面端没有 openWindow：照旧用 open（它开的本来就是单独的窗口）
+      expect(remote.open).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
+
+      // 忘掉：先问一句，收不回的操作焦点默认在「取消」上；Esc 关上后焦点回到这一行，桌面端没被叫去删
+      fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "忘掉这个服务器…" }));
+      const dialog = await screen.findByRole("alertdialog", { name: "忘掉 小明的 Hive？" });
+      expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(remote.remove).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(row);
+
+      fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "忘掉这个服务器…" }));
+      const again = await screen.findByRole("alertdialog");
+      fireEvent.click(within(again).getByRole("button", { name: "忘掉" }));
+      await waitFor(() => expect(remote.remove).toHaveBeenCalledWith("http://10.0.0.2:8787"));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    } finally {
+      delete window.superhiveDesktop;
+    }
+  });
+
+  it("新版桌面端：点别人的房间放在主窗口右边——左侧栏不动，本机对话区和底栏藏起来，本机房间不算当前；点本机房间切回来；对方顶栏的「收起左侧栏」切这边的左侧栏", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    const noop = () => () => undefined;
+    const server = {
+      origin: "http://10.0.0.2:8787",
+      host: "10.0.0.2:8787",
+      url: "http://10.0.0.2:8787/#kx001",
+      lastOpenedAt: "",
+      open: false,
+      window: false,
+      name: "小明的 Hive",
+      reportedAt: new Date().toISOString(),
+      rooms: [
+        {
+          id: "kx001",
+          name: "设计评审",
+          unread: false,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: false,
+          lastActivityAt: new Date(Date.now() - 60_000).toISOString(),
+        },
+      ],
+    };
+    let changed: ((list: unknown) => void) | undefined;
+    let sidebarToggle: (() => void) | undefined;
+    const remote = {
+      list: vi.fn(async () => [server]),
+      open: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      onChange: (listener: (list: unknown) => void) => {
+        changed = listener;
+        return () => undefined;
+      },
+      onJoinRequest: noop,
+      show: vi.fn(async (target: unknown) => {
+        // 主进程先推新的列表再回话
+        changed?.([
+          target
+            ? { ...server, open: true, shown: true, shownRoom: "kx001" }
+            : { ...server, open: true },
+        ]);
+        return target ? "embedded" : "local";
+      }),
+      frame: vi.fn(),
+      openWindow: vi.fn(async () => true),
+      onSidebarToggle: (listener: () => void) => {
+        sidebarToggle = listener;
+        return () => undefined;
+      },
+    };
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal: {
+        create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+        write: noop,
+        resize: noop,
+        kill: noop,
+        onData: noop,
+        onExit: noop,
+        onNewRequest: noop,
+      },
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const { container } = render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      // 一打开就告诉桌面端：这一页能把别人的房间放在右边
+      expect(remote.frame).toHaveBeenCalledWith(null);
+      const roomsPanel = screen.getByLabelText("房间列表");
+      const general = within(roomsPanel).getByRole("button", { name: /^# general/ });
+      expect(general.getAttribute("aria-current")).toBe("true");
+      const workspace = container.querySelector(".workspace")!;
+      expect(workspace.classList.contains("remote-shown")).toBe(false);
+      expect(container.querySelector(".status-bar")).not.toBeNull();
+
+      const row = await within(roomsPanel).findByRole("button", { name: /^# 设计评审/ });
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      expect(remote.show).toHaveBeenCalledWith({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+      expect(remote.open).not.toHaveBeenCalled();
+      expect(row.getAttribute("aria-current")).toBe("true");
+      expect(general.getAttribute("aria-current")).toBe("false");
+      expect(workspace.classList.contains("remote-shown")).toBe(true);
+      // 右边那一块：读屏念的是谁的哪个房间；本机的对话区、右侧栏还在（藏起来），底栏藏起来
+      expect(
+        within(container as HTMLElement).getByRole("region", {
+          name: "小明的 Hive 上的 # 设计评审",
+        }),
+      ).toBeTruthy();
+      expect(container.querySelector("#main-content")).not.toBeNull();
+      expect(container.querySelector(".status-bar")).toBeNull();
+      expect(remote.frame).toHaveBeenLastCalledWith(
+        expect.objectContaining({ roomsCollapsed: false, obscured: false }),
+      );
+
+      // 对方顶栏「收起左侧栏」：这边的左侧栏收起，记住
+      act(() => sidebarToggle?.());
+      expect(workspace.classList.contains("rooms-collapsed")).toBe(true);
+      expect(localStorage.getItem("superhive.rooms-collapsed")).toBe("true");
+      act(() => sidebarToggle?.());
+      expect(workspace.classList.contains("rooms-collapsed")).toBe(false);
+
+      // 点本机房间：切回本机
+      await act(async () => {
+        fireEvent.click(general);
+      });
+      expect(remote.show).toHaveBeenLastCalledWith(null);
+      expect(general.getAttribute("aria-current")).toBe("true");
+      expect(row.getAttribute("aria-current")).toBe("false");
+      expect(workspace.classList.contains("remote-shown")).toBe(false);
+      expect(container.querySelector(".status-bar")).not.toBeNull();
+      // 那一块卸掉时告诉桌面端
+      expect(remote.frame).toHaveBeenLastCalledWith(null);
+
+      // 右键「在新窗口打开」：新版桌面端走 openWindow
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "在新窗口打开" }));
+      expect(remote.openWindow).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
+    } finally {
+      delete window.superhiveDesktop;
+    }
+  });
+
+  it("嵌在别人的桌面端主窗口里：不画自己的左侧栏，顶栏「收起左侧栏」告诉那边、按下的样子和深浅色跟那边", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.theme", "light");
+    resetEmbedModeForTest("mac");
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    (window as { __superhiveHost?: unknown }).__superhiveHost = {
+      insetLeft: 0,
+      insetRight: 0,
+      roomsCollapsed: false,
+      theme: "dark",
+    };
+    try {
+      const { container } = render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      // 这一页的左侧栏收起（样式里整个不画），对话区占满
+      expect(container.querySelector(".workspace")?.classList.contains("rooms-collapsed")).toBe(
+        true,
+      );
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      const toggle = screen.getByRole("button", { name: "隐藏房间列表" });
+      expect(toggle.classList.contains("host-rooms")).toBe(true);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      // 这一页自己的房间抽屉按钮不出
+      expect(screen.queryByRole("button", { name: "打开房间列表" })).toBeNull();
+      fireEvent.click(toggle);
+      expect(debug).toHaveBeenCalledWith(expect.stringMatching(/"kind":"sidebar"/));
+      // 只是告诉那边，不改这一页存着的设置
+      expect(localStorage.getItem("superhive.rooms-collapsed")).toBeNull();
+      // 那边收起了左侧栏、换成浅色：跟着
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("superhive:host", {
+            detail: { insetLeft: 78, insetRight: 0, roomsCollapsed: true, theme: "light" },
+          }),
+        );
+      });
+      expect(
+        screen.getByRole("button", { name: "显示房间列表" }).getAttribute("aria-pressed"),
+      ).toBe("false");
+      expect(document.documentElement.dataset.theme).toBe("light");
+      expect(document.documentElement.style.getPropertyValue("--titlebar-inset-left")).toBe("78px");
+    } finally {
+      debug.mockRestore();
+      resetEmbedModeForTest();
+      delete (window as { __superhiveHost?: unknown }).__superhiveHost;
+      document.documentElement.style.removeProperty("--titlebar-inset-left");
+      document.documentElement.style.removeProperty("--titlebar-inset-right");
     }
   });
 

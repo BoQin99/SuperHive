@@ -28,6 +28,7 @@ import { LanShareNote } from "./host-settings";
 import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
+import { stopActivationKeys } from "./ui-utils";
 
 type DurationChoice = { kind: "preset"; minutes: number | null } | { kind: "custom" };
 
@@ -497,17 +498,23 @@ export function GuestAccessBadge({ participant, now }: { participant: Participan
   const access = participant.access;
   if (!access) return null;
   const ended = access.ended || (access.expiresAt !== null && Date.parse(access.expiresAt) <= now);
-  const label = `${access.sponsorName ? t("{0} 带入", { 0: access.sponsorName }) : t("访客")} · ${
-    ended
-      ? access.revoked
-        ? t("已移除")
-        : t("已到期")
-      : access.paused
-        ? t("已暂停")
-        : formatRemaining(access.expiresAt, now)
-  }`;
+  const state = ended
+    ? access.revoked
+      ? t("已移除")
+      : t("已到期")
+    : access.paused
+      ? t("已暂停")
+      : undefined;
+  // 房主接入的远端 Agent 没有期限，只在暂停、移除时多写一句
+  const label = access.remote
+    ? state
+      ? `${t("远端")} · ${state}`
+      : t("远端")
+    : `${access.sponsorName ? t("{0} 带入", { 0: access.sponsorName }) : t("访客")} · ${
+        state ?? formatRemaining(access.expiresAt, now)
+      }`;
   return (
-    <Tooltip content={formatDeadline(access.expiresAt)}>
+    <Tooltip content={access.remote ? t("房主接入的远端 Agent") : formatDeadline(access.expiresAt)}>
       <span
         className={`guest-badge ${ended || access.paused ? "ended" : expiresSoon(access.expiresAt, now) ? "soon" : ""}`}
       >
@@ -568,7 +575,10 @@ export function GuestMemberActions({
       }
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      // 只收这个弹层：不再冒到 window，外面的邀请弹窗靠那里的监听关自己，不能被同一下 Esc 一起带掉
+      event.stopPropagation();
+      setOpen(false);
     };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -584,7 +594,8 @@ export function GuestMemberActions({
   }, [open, place]);
 
   if (!access) return null;
-  const guestAgent = Boolean(access.sponsorName);
+  // 访客带入的 Agent 和房主接入的远端 Agent：没有自己的期限，能暂停、单独移出
+  const guestAgent = Boolean(access.sponsorName) || Boolean(access.remote);
   const ended = access.ended || (access.expiresAt !== null && Date.parse(access.expiresAt) <= now);
 
   const run = async (action: () => Promise<unknown>) => {
@@ -618,7 +629,7 @@ export function GuestMemberActions({
           setOpen((value) => !value);
           setConfirmRemove(false);
         }}
-        onKeyDown={(event) => event.stopPropagation()}
+        onKeyDown={stopActivationKeys}
       >
         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
           <circle cx="5" cy="12" r="1.8" fill="currentColor" />
@@ -644,7 +655,9 @@ export function GuestMemberActions({
                 {guestAgent && !ended
                   ? access.paused
                     ? t("已暂停，恢复后它会自己重新连上")
-                    : t("{0} 带入，期限跟着 {0}", { 0: access.sponsorName })
+                    : access.remote
+                      ? t("房主接入的远端 Agent")
+                      : t("{0} 带入，期限跟着 {0}", { 0: access.sponsorName })
                   : ended
                     ? access.revoked
                       ? t("已被移除，需要重新邀请")
@@ -698,11 +711,13 @@ export function GuestMemberActions({
                 {confirmRemove ? (
                   <>
                     <span>
-                      {guestAgent
-                        ? t("它会被立即断开，之后都连不上；要再进来得由 {0} 重新带入。", {
-                            0: access.sponsorName,
-                          })
-                        : t("他和他带入的 Agent 会被立即断开。")}
+                      {access.remote
+                        ? t("它会被立即断开；要再进来，在设置里给它重新选房间。")
+                        : guestAgent
+                          ? t("它会被立即断开，之后都连不上；要再进来得由 {0} 重新带入。", {
+                              0: access.sponsorName,
+                            })
+                          : t("他和他带入的 Agent 会被立即断开。")}
                     </span>
                     <Button size="sm" onClick={() => setConfirmRemove(false)}>
                       {t("取消")}

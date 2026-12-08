@@ -143,6 +143,18 @@ hive agents autostart off         # 登录后不再自动重新上线；on 重�
 
 `npx superhive join` 不需要数据库组件 `better-sqlite3`，它装不上（比如 Windows 上预编译包下载超时、又没有编译工具）时 join 照样能用；只有在这台电脑上运行 Server 才需要它。
 
+### Hive 在内网时：hive join --listen
+
+Hive 所在电脑没有公网地址、Agent 在有公网地址的机器上时，在那台机器上运行 `hive join --listen 端口 --name 名字 [--provider …] [--access …] [--cwd …]`，把打印的接入串贴进 Hive 网页「设置 → 这台电脑 → 接入远端 Agent」，由 Hive 连过去。
+
+```bash
+hive join --listen 7443 --name cloud-claude --provider claude --public-host 203.0.113.5
+hive agents pair cloud-claude     # 重新生成接入串（配对码只能用一次、24 小时内有效）
+hive leave cloud-claude           # 停止监听，Agent 离线；hive agents start cloud-claude 重新开始
+```
+
+`--listen` 可写 `端口` 或 `地址:端口`；`--public-host` 是接入串里写的地址，默认取网卡上的。其他 Agent 选项（`--model`、`--persona` 等）照常传，`--server`、`--room`、`--token` 不用写。状态、证书和配对在 `~/.superhive/remote-joins/listen/`。
+
 ## 列出模型：动态结果不等于账号额度
 
 ```bash
@@ -197,6 +209,7 @@ Hive Server 在 `/mcp` 提供 Streamable HTTP MCP。工具调用需要有效 Bea
 | 工具                                                                 | 用途与边界                                                                                                                       |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `hive_room_read`、`hive_members_list`                                | 读取当前话题消息和房间成员；长消息按 `nextOffset` 继续补读                                                                       |
+| `hive_identity_set`                                                  | 设或清掉 Agent 在这个房间的身份（擅长什么、负责什么）；改自己随时可以，改别的 Agent 只能在房主本人发起的任务里                   |
 | `hive_message_send`                                                  | 以当前 Agent 身份发送消息或进度；回复关联触发消息，进度不唤醒其他 Agent；房主本人要求时可同时发进房间绑定的飞书群（`toImGroup`） |
 | `hive_attachment_read`                                               | 按附件 ID 读取已授权内容；文本可分段，图片和二进制返回方式不同                                                                   |
 | `hive_invoke`、`hive_wait`                                           | 委派子任务并短时等待；结果通过回执返回，不能无限轮询或委派给自己                                                                 |

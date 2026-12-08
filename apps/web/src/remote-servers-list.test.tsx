@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteJoin } from "@superhive/protocol";
-import { RemoteServerList } from "./remote-servers-list";
+import {
+  RemoteRoomRow,
+  RemoteServerList,
+  useRemoteServers,
+  type RemoteServersState,
+} from "./remote-servers-list";
+import type { RemoteGuestRoom } from "./remote-servers-model";
 import type { DesktopRemoteApi, DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import type { LocalAgentsState } from "./local-agents";
@@ -90,9 +97,10 @@ const joins: RemoteJoin[] = [
   join("join-4", "http://10.0.0.3:8787", "design", "design-bot", "online"),
 ];
 
-function installBridge(list: unknown = servers) {
+function installBridge(list: unknown = servers, extra: Partial<DesktopRemoteApi> = {}) {
   let listener: ((next: unknown) => void) | undefined;
   const remote: DesktopRemoteApi = {
+    ...extra,
     list: vi.fn(async () => list as DesktopRemoteServer[]),
     open: vi.fn(async () => true),
     remove: vi.fn(async () => true),
@@ -120,45 +128,124 @@ function installLocal(list: RemoteJoin[] | Error = joins) {
   return { local, remoteJoins };
 }
 
+type Menu = (
+  event: ReactMouseEvent<HTMLElement>,
+  entry: RemoteGuestRoom,
+  anchor?: HTMLElement,
+) => void;
+
+/** 像房间列表那样：并进来的房间一行行画出来，最下面接「别人的服务器」 */
+function Harness({
+  local,
+  openRemoteJoins,
+  openRemoteRoomMenu,
+  onState,
+}: {
+  local: Pick<LocalAgentsState, "enabled" | "remoteJoins"> | undefined;
+  openRemoteJoins?: (joinId: string) => void;
+  openRemoteRoomMenu?: Menu;
+  /** 每次渲染把 hook 的结果交出去（看 ready 什么时候变） */
+  onState?: (state: RemoteServersState) => void;
+}) {
+  const state = useRemoteServers(local);
+  onState?.(state);
+  return (
+    <>
+      <div className="room-list">
+        {state.guest.map((entry) => (
+          <RemoteRoomRow
+            key={entry.id}
+            entry={entry}
+            active={state.shown?.origin === entry.origin && state.shown.roomId === entry.room.id}
+            inWindow={!state.remote?.show || entry.window}
+            onOpen={(target) => state.openRoom(target)}
+            onMenu={openRemoteRoomMenu}
+          />
+        ))}
+      </div>
+      <RemoteServerList state={state} openRemoteJoins={openRemoteJoins} />
+    </>
+  );
+}
+
+const row = (name: RegExp) =>
+  screen.getByRole("button", { name }).closest<HTMLElement>(".room-item")!;
+
 afterEach(() => {
   cleanup();
   delete window.superhiveDesktop;
   localStorage.clear();
 });
 
-describe("侧栏「别人的服务器」", () => {
-  it("按服务器分组列出两种房间：你去过的带未读、@ 我、等你处理的标记；只有 Agent 在的写哪个 Agent、在不在线", async () => {
+describe("别人的房间并进房间列表", () => {
+  it("你去过的：名字右边的标签写对方 Hive 的名字，未读、@ 我、等你处理的标记和本机房间行同一套；只有 Agent 在的房间留在最下面", async () => {
     installBridge();
     const { local } = installLocal();
-    render(<RemoteServerList local={local} />);
+    render(<Harness local={local} />);
     const group = await screen.findByRole("group", { name: "别人的服务器" });
+    // 最下面只剩还有只有 Agent 在的房间的服务器：10.0.0.3 的房间你都进得去，不再列
     const sections = within(group).getAllByRole("group");
     expect(sections.map((section) => section.getAttribute("aria-label"))).toEqual([
       "小明的 Hive",
-      "10.0.0.3:8787",
       "10.0.0.9:8787",
     ]);
 
-    const [first, second, agentOnly] = sections;
-    expect(within(first!).getByText("小明的 Hive").textContent).toBe("小明的 Hive");
-    expect(within(first!).queryByLabelText("窗口已打开")).not.toBeNull();
-    // 去过的房间：名字、标记，和本机房间行同一套
-    const design = within(first!).getByRole("button", { name: /设计评审/ });
-    expect(design.getAttribute("aria-label")).toBe(
-      "# 设计评审，10.0.0.2:8787，2 个任务需要处理，有人 @ 你，有未读消息，1 个任务进行中",
-    );
+    const design = row(/^# 设计评审/);
+    expect(design.getAttribute("data-origin")).toBe("http://10.0.0.2:8787");
+    expect(design.getAttribute("data-room")).toBe("kx001");
+    expect(design.className).toContain("remote-room");
+    expect(
+      within(design)
+        .getByRole("button", { name: /^# 设计评审/ })
+        .getAttribute("aria-label"),
+    ).toBe("# 设计评审，小明的 Hive，2 个任务需要处理，有人 @ 你，有未读消息，1 个任务进行中");
     expect(design.querySelector(".room-task.attention")?.textContent).toBe("2");
     expect(design.querySelector(".room-task.mention")?.textContent).toBe("@");
     expect(design.querySelector(".room-task.running")).not.toBeNull();
     expect(design.querySelector(".room-unread")).not.toBeNull();
+    // 标签：图标加对方 Hive 的名字；悬停说清地址
+    const tag = design.querySelector<HTMLElement>(".room-item-remote")!;
+    expect(tag.textContent).toBe("小明的 Hive");
+    expect(tag.getAttribute("aria-label")).toBe("小明的 Hive（10.0.0.2:8787）");
+    expect(tag.hasAttribute("data-stale")).toBe(false);
+    expect(tag.querySelectorAll("svg")).toHaveLength(1);
+    // 对方窗口里正开着的房间：标签里带个小圆点，不画成本机的「当前房间」（常亮的只有一个）
+    const current = row(/^# 房间 general/);
+    expect(current.classList.contains("active")).toBe(false);
+    expect(current.querySelector(".remote-server-open-dot")).not.toBeNull();
+    expect(design.querySelector(".remote-server-open-dot")).toBeNull();
     expect(
-      within(first!)
+      within(current)
         .getByRole("button", { name: /^# 房间 general/ })
-        .closest(".room-item")
-        ?.classList.contains("active"),
-    ).toBe(true);
-    // 你进得去的房间里也有你的 Agent：并到那一行，名字下面写 Agent 和状态，点了照样打开房间
-    const designAgents = within(first!).getByRole("button", { name: /^# 设计评审/ });
+        .getAttribute("aria-label"),
+    ).toBe("# 房间 general，小明的 Hive，窗口已打开");
+    // 窗口没开着的服务器：标签里带个小时钟，悬停说这是什么时候的数；没有「窗口已打开」的圆点
+    const closed = row(/^# 设计，10\.0\.0\.3:8787$/);
+    expect(closed.querySelector(".remote-server-open-dot")).toBeNull();
+    const closedTag = closed.querySelector<HTMLElement>(".room-item-remote")!;
+    expect(closedTag.textContent).toBe("10.0.0.3:8787");
+    expect(closedTag.getAttribute("data-stale")).toBe("closed");
+    expect(closedTag.querySelectorAll("svg")).toHaveLength(2);
+    expect(closedTag.getAttribute("aria-label")).toBe(
+      "10.0.0.3:8787，还没打开，显示的是对方页面上次汇报的，5 分钟前",
+    );
+    expect(await hoverTooltip(closed.querySelector(".room-item-main") ?? closed)).toBe(
+      "在单独的窗口里打开 # 设计",
+    );
+    // 你进得去的房间里也有你的 Agent：写在房间名下面
+    expect([...closed.querySelectorAll(".remote-agent")].map((item) => item.textContent)).toEqual([
+      "design-bot在线",
+    ]);
+    expect(design.querySelector(".remote-agents")).toBeNull();
+
+    // 最下面的组头：写服务器名字和只有 Agent 在的房间数；窗口开着带小圆点
+    const [first, agentOnly] = sections;
+    expect(within(first!).getByText("小明的 Hive").textContent).toBe("小明的 Hive");
+    expect(within(first!).getByLabelText("窗口已打开")).not.toBeNull();
+    const toggle = within(first!)
+      .getAllByRole("button")
+      .find((button) => button.getAttribute("aria-expanded") !== null)!;
+    expect(toggle.getAttribute("aria-label")).toBe("小明的 Hive，1 个房间只有你的 Agent 在");
     // 只有 Agent 在的房间（kx002 你没进去过）：同一个房间的两个 Agent 并成一行，各自带状态
     const agentRoom = within(first!).getByRole("button", {
       name: /^# kx002，guest-bot · 在线、review-bot · 已离线，打开设置$/,
@@ -167,31 +254,18 @@ describe("侧栏「别人的服务器」", () => {
       [...agentRoom.querySelectorAll(".remote-agent")].map((item) => item.textContent),
     ).toEqual(["guest-bot在线", "review-bot已离线"]);
     expect(agentRoom.querySelector(".remote-agent.stopped .local-agent-dot")).not.toBeNull();
-
-    expect(designAgents.querySelector(".remote-agents")).toBeNull();
-    // 窗口没开着的服务器：组头写这是什么时候的数，不写房间数
-    expect(within(second!).queryByLabelText("窗口已打开")).toBeNull();
-    const designRow = within(second!).getByRole("button", { name: /^# 设计/ });
-    expect(designRow.getAttribute("aria-label")).toBe("# 设计，10.0.0.3:8787");
-    expect(
-      [...designRow.querySelectorAll(".remote-agent")].map((item) => item.textContent),
-    ).toEqual(["design-bot在线"]);
-    expect(within(second!).getByText("5 分钟前").textContent).toBe("5 分钟前");
-    expect(within(second!).getByText("5 分钟前").getAttribute("aria-description")).toBe(
-      "窗口没开着，显示的是对方页面上次汇报的",
-    );
-    expect(within(second!).queryByText("1", { selector: ".panel-meta" })).toBeNull();
-    // 只有 Agent 在的服务器也列出来，没有忘掉
+    expect(within(first!).queryByRole("button", { name: /^# 设计评审/ })).toBeNull();
+    // 只有 Agent 在的服务器也列出来：组头和一行房间，没有忘掉
     expect(within(agentOnly!).getAllByRole("button")).toHaveLength(2);
     expect(within(agentOnly!).queryByRole("button", { name: /忘掉/ })).toBeNull();
   });
 
-  it("点去过的房间打开的是那个房间（对方的地址加 # 房间）；点只有 Agent 在的房间打开设置里对应那一行", async () => {
+  it("老版本桌面端：点你去过的房间在单独的窗口里打开那个房间（对方的地址加 # 房间）；点只有 Agent 在的房间打开设置里对应那一行", async () => {
     const { remote } = installBridge();
     const { local } = installLocal();
     const openRemoteJoins = vi.fn();
-    render(<RemoteServerList local={local} openRemoteJoins={openRemoteJoins} />);
-    fireEvent.click(await screen.findByRole("button", { name: /设计评审/ }));
+    render(<Harness local={local} openRemoteJoins={openRemoteJoins} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^# 设计评审/ }));
     expect(remote.open).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
     fireEvent.click(screen.getByRole("button", { name: /^# 房间 general/ }));
     expect(remote.open).toHaveBeenLastCalledWith("http://10.0.0.2:8787/#general");
@@ -202,40 +276,56 @@ describe("侧栏「别人的服务器」", () => {
     expect(remote.open).toHaveBeenCalledTimes(3);
   });
 
-  it("组能折叠：折叠后房间收起、组头汇总未读和等你处理的；刷新后还记得；再点一次展开", async () => {
+  it("右键、触屏的「⋯」都打开这一行的菜单（在新窗口打开、忘掉这个服务器），带的是这一项", async () => {
     installBridge();
     const { local } = installLocal();
-    render(<RemoteServerList local={local} />);
+    const menu = vi.fn();
+    render(<Harness local={local} openRemoteRoomMenu={menu} />);
+    const design = (
+      await screen.findAllByRole("button", { name: /^# 设计评审/ })
+    )[0]!.closest<HTMLElement>(".room-item")!;
+    fireEvent.contextMenu(design, { clientX: 40, clientY: 80 });
+    expect(menu).toHaveBeenCalledTimes(1);
+    const [event, entry] = menu.mock.calls[0]! as [ReactMouseEvent<HTMLElement>, RemoteGuestRoom];
+    expect(event.type).toBe("contextmenu");
+    expect(entry.id).toBe("remote:http://10.0.0.2:8787#kx001");
+    expect(entry.room.name).toBe("设计评审");
+    expect(entry.serverName).toBe("小明的 Hive");
+    expect(menu.mock.calls[0]).toHaveLength(2);
+    const more = within(design).getByRole("button", { name: "设计评审 房间的更多操作" });
+    fireEvent.click(more);
+    expect(menu).toHaveBeenLastCalledWith(expect.anything(), entry, more);
+  });
+
+  it("组能折叠：折叠后只有 Agent 在的房间收起；刷新后还记得；再点一次展开", async () => {
+    installBridge();
+    const { local } = installLocal();
+    render(<Harness local={local} />);
     const first = (await screen.findAllByRole("group", { name: "小明的 Hive" }))[0]!;
-    const toggles = within(first).getAllByRole("button");
-    const toggle = toggles.find((button) => button.getAttribute("aria-expanded") !== null)!;
-    expect(toggle.getAttribute("aria-label")).toMatch(
-      /^小明的 Hive，3 个房间，2 个任务需要处理，1 个房间有人 @ 你，1 个房间有未读消息$/,
-    );
+    const toggle = within(first)
+      .getAllByRole("button")
+      .find((button) => button.getAttribute("aria-expanded") !== null)!;
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(within(first).queryByRole("button", { name: /设计评审/ })).toBeNull();
-    expect(toggle.querySelector(".room-task.attention")?.textContent).toBe("2");
-    expect(toggle.querySelector(".room-task.mention")?.textContent).toBe("@");
-    expect(toggle.querySelector(".room-group-unread")?.textContent).toBe("1");
+    expect(within(first).queryByRole("button", { name: /^# kx002/ })).toBeNull();
     expect(JSON.parse(localStorage.getItem(storedRemoteGroupsCollapsedKey) ?? "[]")).toEqual([
       "http://10.0.0.2:8787",
     ]);
     cleanup();
-    render(<RemoteServerList local={local} />);
+    render(<Harness local={local} />);
     const again = (await screen.findAllByRole("group", { name: "小明的 Hive" }))[0]!;
     const toggleAgain = within(again)
       .getAllByRole("button")
       .find((button) => button.getAttribute("aria-expanded") !== null)!;
     expect(toggleAgain.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggleAgain);
-    expect(within(again).queryByRole("button", { name: /设计评审/ })).not.toBeNull();
+    expect(within(again).queryByRole("button", { name: /^# kx002/ })).not.toBeNull();
   });
 
-  it("忘掉：先问一句，确认了才让桌面端删；取消后焦点回到忘掉按钮", async () => {
+  it("组头的忘掉：先问一句，确认了才让桌面端删（连并进房间列表的那些房间一起）；取消后焦点回到忘掉按钮", async () => {
     const { remote, push } = installBridge();
     const { local } = installLocal();
-    render(<RemoteServerList local={local} />);
+    render(<Harness local={local} />);
     const group = (await screen.findAllByRole("group", { name: "小明的 Hive" }))[0]!;
     const forget = within(group).getByRole("button", { name: /^忘掉 10\.0\.0\.2:8787/ });
     fireEvent.click(forget);
@@ -247,12 +337,14 @@ describe("侧栏「别人的服务器」", () => {
     fireEvent.click(within(group).getByRole("button", { name: /^忘掉 10\.0\.0\.2:8787/ }));
     fireEvent.click(within(group).getByRole("button", { name: "忘掉" }));
     expect(remote.remove).toHaveBeenCalledWith("http://10.0.0.2:8787");
-    // 桌面端推来新列表：忘掉的服务器没了
+    // 桌面端推来新列表：忘掉的服务器没了，并进房间列表的那两行也没了；10.0.0.3 的还在
     push(servers.slice(1));
     expect(screen.queryByRole("group", { name: "小明的 Hive" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^# 设计评审/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^# 设计，10\.0\.0\.3:8787$/ })).toBeTruthy();
   });
 
-  it("老版本桌面端没有房间数据：只列服务器；浏览器里打开时整块不出", async () => {
+  it("老版本桌面端没有房间数据：没有并进来的房间，也不列服务器；浏览器里打开时整块不出", async () => {
     installBridge([
       {
         origin: "http://old:8787",
@@ -263,20 +355,58 @@ describe("侧栏「别人的服务器」", () => {
       },
     ]);
     const { local } = installLocal(new Error("no api"));
-    render(<RemoteServerList local={local} />);
-    const group = await screen.findByRole("group", { name: "别人的服务器" });
-    expect(within(group).getAllByRole("group")).toHaveLength(1);
-    expect(within(group).queryByRole("button", { name: /^#/ })).toBeNull();
+    render(<Harness local={local} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^#/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /ops-bot/ })).toBeNull();
     cleanup();
     delete window.superhiveDesktop;
-    render(<RemoteServerList local={local} />);
+    render(<Harness local={local} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
+    expect(document.querySelector(".room-list")?.childElementCount).toBe(0);
   });
 });
 
-describe("侧栏「别人的服务器」的旧数据", () => {
-  it("窗口开着、对方页面这次载入后还没汇报：组头写「没汇报过」，悬停说清是页面没汇报，不是窗口没开", async () => {
+describe("别人的服务器那份到了没有", () => {
+  it("桌面端记着的服务器拉回来以后才算到了（房间列表到那时才冻结顺序）；浏览器里一直是到了", async () => {
+    let resolve: ((list: DesktopRemoteServer[]) => void) | undefined;
+    installBridge(
+      new Promise<DesktopRemoteServer[]>((done) => {
+        resolve = done;
+      }),
+    );
+    const { local } = installLocal([]);
+    const states: boolean[] = [];
+    render(<Harness local={local} onState={(state) => states.push(state.ready)} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(states.at(-1)).toBe(false);
+    expect(document.querySelector(".remote-room")).toBeNull();
+    await act(() => resolve!(servers));
+    expect(states.at(-1)).toBe(true);
+    expect(document.querySelectorAll(".remote-room")).toHaveLength(3);
+    cleanup();
+    delete window.superhiveDesktop;
+    states.length = 0;
+    render(<Harness local={local} onState={(state) => states.push(state.ready)} />);
+    expect(states.at(-1)).toBe(true);
+    expect(document.querySelector(".remote-room")).toBeNull();
+  });
+
+  it("拉不到也不一直等着：当作到了，列表照常（只是没有别人的房间）", async () => {
+    installBridge(Promise.reject(new Error("ipc failed")));
+    const { local } = installLocal([]);
+    const states: boolean[] = [];
+    render(<Harness local={local} onState={(state) => states.push(state.ready)} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(states.at(-1)).toBe(true);
+  });
+});
+
+describe("别人的房间的旧数据", () => {
+  it("对方页面开着、这次载入后还没汇报：标签带小时钟，悬停说清是页面没汇报，不是没打开", async () => {
     installBridge([
       {
         origin: "http://10.0.0.2:8787",
@@ -288,15 +418,90 @@ describe("侧栏「别人的服务器」的旧数据", () => {
       },
     ]);
     const { local } = installLocal([]);
-    render(<RemoteServerList local={local} />);
-    const group = (await screen.findAllByRole("group", { name: "10.0.0.2:8787" }))[0]!;
-    expect(within(group).getByLabelText("窗口已打开")).not.toBeNull();
-    const stale = within(group).getByText("没汇报过");
-    expect(stale.textContent).toBe("没汇报过");
-    expect(await hoverTooltip(stale)).toBe(
-      "窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页",
+    render(<Harness local={local} />);
+    const item = (await screen.findAllByRole("button", { name: /^# 设计评审/ }))[0]!.closest(
+      ".room-item",
+    )!;
+    const tag = item.querySelector<HTMLElement>(".room-item-remote")!;
+    expect(tag.getAttribute("data-stale")).toBe("silent");
+    expect(tag.querySelectorAll("svg")).toHaveLength(2);
+    // 鼠标从房间名上移到标签上：只出标签的提示（外面整行的提示让位）
+    expect(await hoverTooltip(tag, { from: tag.previousElementSibling! })).toBe(
+      "10.0.0.2:8787，已经打开，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页，没汇报过",
     );
-    // 旧数据的位置不写房间数
-    expect(within(group).queryByText("1", { selector: ".panel-meta" })).toBeNull();
+  });
+});
+
+describe("放在主窗口右边（新版桌面端）", () => {
+  /** 新版桌面端：多了放在主窗口右边的几个方法；show 先不回话，看点了以后、桌面端回话之前的样子 */
+  function installEmbedBridge(list: DesktopRemoteServer[]) {
+    let answer: ((where: string) => void) | undefined;
+    const embed = {
+      show: vi.fn(
+        () =>
+          new Promise<"embedded" | "window" | "local">((resolve) => {
+            answer = resolve as (where: string) => void;
+          }),
+      ),
+      frame: vi.fn(),
+      openWindow: vi.fn(async () => true),
+      onSidebarToggle: vi.fn(() => () => undefined),
+    };
+    const bridge = installBridge(list, embed);
+    return { ...bridge, embed, answer: (where: string) => act(async () => answer?.(where)) };
+  }
+
+  it("一打开就告诉桌面端这一页能把别人的房间放在右边；点房间放到右边，这一行马上标成当前房间", async () => {
+    // 新版桌面端会写明 window：开着的是放在右边，不是单独的窗口
+    const { remote, embed, push, answer } = installEmbedBridge([
+      { ...servers[0]!, window: false },
+      servers[1]!,
+    ]);
+    const { local } = installLocal([]);
+    let state: RemoteServersState | undefined;
+    render(<Harness local={local} onState={(next) => (state = next)} />);
+    const button = await screen.findByRole("button", { name: /^# 设计评审/ });
+    expect(embed.frame).toHaveBeenCalledWith(null);
+    // 没开单独的窗口：悬停说「打开」，不说单独的窗口
+    expect(await hoverTooltip(button)).toMatch(/^打开 # 设计评审/);
+    fireEvent.click(button);
+    expect(embed.show).toHaveBeenCalledWith({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+    expect(remote.open).not.toHaveBeenCalled();
+    // 桌面端还没回话：先按点的显示
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(true);
+    expect(button.getAttribute("aria-current")).toBe("true");
+    expect(state?.shown).toEqual({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+    // 桌面端推来新的列表、回了话：按它说的
+    push([
+      { ...servers[0]!, open: true, window: false, shown: true, shownRoom: "kx001" },
+      servers[1]!,
+    ]);
+    await answer("embedded");
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(true);
+    expect(row(/^# 房间 general/).classList.contains("active")).toBe(false);
+    // 放在右边不算「开着窗口」：没有窗口的小圆点
+    expect(row(/^# 房间 general/).querySelector(".remote-server-open-dot")).toBeNull();
+    // 切回本机
+    act(() => state!.showLocal());
+    expect(embed.show).toHaveBeenLastCalledWith(null);
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(false);
+    push([{ ...servers[0]!, open: true, window: false }, servers[1]!]);
+    await answer("local");
+    expect(state?.shown).toBeUndefined();
+  });
+
+  it("那个服务器开着单独的窗口：点了切到那个窗口，主窗口右边不动；「在新窗口打开」走单独的窗口", async () => {
+    const { embed } = installEmbedBridge([{ ...servers[0]!, open: true, window: true }]);
+    const { local } = installLocal([]);
+    let state: RemoteServersState | undefined;
+    render(<Harness local={local} onState={(next) => (state = next)} />);
+    const button = await screen.findByRole("button", { name: /^# 设计评审/ });
+    expect(await hoverTooltip(button)).toMatch(/^在单独的窗口里打开 # 设计评审/);
+    fireEvent.click(button);
+    expect(embed.show).toHaveBeenCalledWith({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(false);
+    expect(state?.shown).toBeUndefined();
+    act(() => state!.openWindow("http://10.0.0.2:8787/#kx001"));
+    expect(embed.openWindow).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
   });
 });
